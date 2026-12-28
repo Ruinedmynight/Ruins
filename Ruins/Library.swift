@@ -33,7 +33,6 @@ struct Film: Identifiable, Codable {
     var externalSummary:Bool?
     var url: URL? {
         if let remote {return remote}
-        if !local,let u=URL(string:address),CatDevice.local(u),u.path.hasPrefix("/spider/"),u.pathComponents.contains("proxy") {return u}
         return local ? Library.folder.appendingPathComponent(address) : Catalog.web(address)
     }
     var timeText: String {

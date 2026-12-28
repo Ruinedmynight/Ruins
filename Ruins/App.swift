@@ -14,15 +14,6 @@ struct RuinsApp: App {
                 .environmentObject(catalog)
                 .preferredColorScheme(theme == 0 ? .dark : theme == 1 ? .light : nil)
                 .tint(theme == 1 ? Color(red: 0.61, green: 0.24, blue: 0.07) : .orange)
-                .task {
-                    #if targetEnvironment(simulator) && DEBUG
-                    if ProcessInfo.processInfo.environment["RUINS_LIVE"] == "1" {
-                        await catalog.liveCheck()
-                        return
-                    }
-                    #endif
-                    if CatDevice.allowed { await CatUpdates.shared.check() }
-                }
         }
     }
 }
@@ -127,9 +118,6 @@ struct RootView: View {
             NavigationStack { CollectionView() }.tabItem { Label("媒体库", systemImage: "rectangle.stack.fill") }.tag(2)
             NavigationStack { Lookup() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(4)
             NavigationStack { Preferences() }.tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
-            #if targetEnvironment(simulator) && DEBUG
-            if nav.tab == 5 { NavigationStack { CatPanel() }.tag(5) }
-            #endif
         }
         .disabled(nav.working)
         .overlay {

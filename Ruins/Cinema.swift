@@ -250,7 +250,7 @@ struct Screening: View {
     }
     var items:[Film] {db.queue(for:start)}
     @AppStorage("playerMode") var mode=0
-    var compatibility:Bool {mode==2 || (mode==0 && (film.useMPV || !streamHeaders.isEmpty || (resolved.map{CatDevice.local($0) && $0.path.contains("/proxy")} ?? false)))}
+    var compatibility:Bool {mode==2 || (mode==0 && (film.useMPV || !streamHeaders.isEmpty))}
     func adjacent(_ n:Int)->Film? {
         guard let i=items.firstIndex(where:{$0.id==film.id}),items.indices.contains(i+n) else { return nil }
         return items[i+n]

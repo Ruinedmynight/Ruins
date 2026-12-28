@@ -50,9 +50,7 @@ struct BoxSite:Identifiable,Codable,Hashable {
         try Task.checkCancellation()
         guard plugin=="cat",!utility else {return []}
         let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
-        let fallback = try await search(keyword,page:1)
-        if fallback.isEmpty { await expireSession() }
-        return fallback
+        return try await search(keyword,page:1)
     }
     func search(_ term:String,page:Int) async throws->[BoxHit] {
         var p=["pg":String(page)]
@@ -81,7 +79,7 @@ struct BoxFeed:Identifiable,Codable {
     var date=Date()
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
-        r.setValue("Ruins/1.0.1 (iOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins/1.0.2 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
@@ -169,7 +167,6 @@ struct BoxHit:Identifiable {
             normalized=raw.addingPercentEncoding(withAllowedCharacters:.urlPathAllowed) ?? raw
         }
         guard let u=URL(string:normalized,relativeTo:base)?.absoluteURL else {return nil}
-        if CatDevice.local(base) && CatDevice.local(u) {return u}
         guard let checked=Catalog.web(u.absoluteString) else {return nil}
         if LAN.local(checked) && !LAN.local(base) {return nil}
         return checked
@@ -277,7 +274,7 @@ final class BoxXML:NSObject,XMLParserDelegate {
 }
 
 final class BoxCatalog:ObservableObject {
-    @Published var feeds:[BoxFeed]=(try? JSONDecoder().decode([BoxFeed].self,from:UserDefaults.standard.data(forKey:"box.feeds") ?? Data())) ?? [] {
+    @Published var feeds: [BoxFeed] = SubscriptionMigration.load() {
         didSet {UserDefaults.standard.set(try? JSONEncoder().encode(feeds),forKey:"box.feeds")}
     }
     var active:[BoxSite] {
@@ -304,20 +301,8 @@ final class BoxCatalog:ObservableObject {
         var feed:BoxFeed
         if scriptURL.pathExtension.lowercased()=="js" {
             let code=String(decoding:rawData.prefix(1500000),as:UTF8.self)
-            if u.absoluteString==CatDevice.address || code.contains("node:fs") || code.contains("require('fs')") {
-                let endpoint:URL
-                if u.absoluteString==CatDevice.address && !UserDefaults.standard.bool(forKey:"cat.external") {
-                    guard code.contains("catpaw") && code.contains("module.exports") else {throw Issue("猫爪引导格式已变化，保留原订阅。")}
-                    endpoint=CatDevice.config
-                } else {
-                    guard let server=Catalog.web(UserDefaults.standard.string(forKey:"cat.server") ?? "") else {throw Issue("此 Node 脚本需要提供外部服务地址。")}
-                    endpoint=server.lastPathComponent=="config" ? server:server.appendingPathComponent("config")
-                }
-                let request=try await CatDevice.request(endpoint)
-                let local=CatDevice.local(endpoint)
-                feed=try BoxFeed.parse(try await CatDevice.read(request),base:endpoint,name:name.isEmpty ? (local ? "猫爪 · 本机":"猫爪"):name)
-
-                feed.url=u
+            if code.contains("node:fs") || code.contains("require('fs')") || code.contains("require(\"fs\")") {
+                throw Issue("不支持在本机运行 Node 模块，请直接填写外部服务的 /config 地址。")
             } else {
                 let label=name.isEmpty ? scriptURL.lastPathComponent:name
                 let site=BoxSite(name:label,api:scriptURL,type:3,enabled:false,plugin:"js",digest:digest)

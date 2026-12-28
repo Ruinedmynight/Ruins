@@ -35,8 +35,9 @@ struct Connections: View {
                 NavigationLink { StationList(play: nav.play) } label: {
                     LabeledContent("全部站点", value: "\(box.active.count) / \(box.directory.count)")
                 }
-                NavigationLink("站点检测") { SiteHealth(play: nav.play) }
-                NavigationLink("猫爪配置中心") { CatPanel() }
+                if box.active.contains(where: { $0.plugin == "cat" && !$0.utility }) {
+                    NavigationLink("站点检测") { SiteHealth(play: nav.play) }
+                }
             }
             ServerSection { server in AnyView(CollectionView(source: server.key, title: server.name)) }
             if !playlists.isEmpty {
@@ -108,7 +109,7 @@ struct Preferences: View {
                 NavigationLink("在线字幕") { Form { SubPreferences() }.navigationTitle("在线字幕") }
                 NavigationLink("海报与简介") { Form { MetadataOptions() }.navigationTitle("TMDB") }
             }
-            Section("Ruins 1.0.1") {
+            Section("Ruins 1.0.2") {
                 Link("AMSMB2 · LGPL 2.1", destination: URL(string: "https://github.com/amosavian/AMSMB2")!)
                 Link("MPVKit", destination: URL(string: "https://github.com/mpvkit/MPVKit")!)
             }

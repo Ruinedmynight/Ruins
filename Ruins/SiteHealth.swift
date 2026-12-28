@@ -95,7 +95,7 @@ struct SiteHealth:View {
                 TextField("输入要检测的片名",text:$query).autocorrectionDisabled()
                 if run.active {Button("停止检测",role:.destructive){run.stop()}}
                 else {
-                    Button("检测已开启的 \(sites.count) 个猫爪站点"){
+                    Button("检测已开启的 \(sites.count) 个外部站点"){
                         run.run(sites,query.trimmingCharacters(in:.whitespacesAndNewlines))
                     }.disabled(sites.isEmpty || query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
@@ -112,7 +112,7 @@ struct SiteHealth:View {
                     else {cell(row)}
                 }
             }
-        }.navigationTitle("猫爪站点检测").navigationBarTitleDisplayMode(.inline).onDisappear{run.stop()}
+        }.navigationTitle("外部站点检测").navigationBarTitleDisplayMode(.inline).onDisappear{run.stop()}
     }
     func cell(_ row:SiteCheck)->some View {
         VStack(alignment:.leading,spacing:6) {
@@ -125,52 +125,6 @@ struct SiteHealth:View {
             Text("搜索 \(row.count) 条 · 选集 \(row.episodes) 条").font(.caption)
             Text(row.state).foregroundStyle(.secondary).font(.caption).lineLimit(3)
         }.padding(.vertical,5)
-    }
-}
-
-struct NodeVitals:View {
-    struct Summary:Decodable {
-        let version:String
-        let seconds:Int
-        let configured:Int
-        let active:Int
-        let requests:Int
-        let failures:Int
-    }
-    @State private var summary:Summary?
-    @State private var error=""
-    @State private var checking=false
-    var body:some View {
-        VStack(alignment:.leading,spacing:12){
-            HStack {
-                Label("Node.js "+(summary?.version ?? "18.20.4"),systemImage:"cpu").font(.headline)
-                Spacer()
-                if checking {ProgressView()}
-                else {Button {Task{await refresh()}} label:{Image(systemName:"arrow.clockwise")}.buttonStyle(.borderless).accessibilityLabel("刷新运行状态")}
-            }
-            if let s=summary {
-                Label("本机运行 · \(s.configured) 站 · \(s.seconds/60) 分钟",systemImage:"checkmark.circle.fill").foregroundStyle(.mint).font(.subheadline)
-                HStack {
-                    metric(s.requests,"站点请求")
-                    metric(s.active,"进行中")
-                    metric(s.failures,"异常响应")
-                }
-                Text("仅统计本次启动后的站点请求，包括部分站点不提供的接口。").font(.caption2).foregroundStyle(.secondary)
-            } else if !error.isEmpty {Text(error).font(.footnote).foregroundStyle(.secondary)}
-        }.padding(.vertical,5).task {await refresh()}
-    }
-    func metric(_ value:Int,_ label:String)->some View {
-        VStack {Text(String(value)).font(.title3.bold().monospacedDigit());Text(label).font(.caption2)}
-            .frame(maxWidth:.infinity).padding(.vertical,10).background(.teal.opacity(0.10),in:RoundedRectangle(cornerRadius:12))
-    }
-    @MainActor func refresh() async {
-        checking=true;defer{checking=false}
-        do {
-            let u=CatDevice.config.deletingLastPathComponent().appendingPathComponent("ruins/status")
-            let r=try await CatDevice.request(u)
-            summary=try JSONDecoder().decode(Summary.self,from:try await Tracks.fetch(r))
-            error=""
-        } catch {summary=nil;self.error=error.localizedDescription}
     }
 }
 
@@ -203,7 +157,7 @@ struct SitePicker:View {
                 }
                 Toggle("仅显示已启用",isOn:$enabledOnly)
                 HStack {
-                    Button("启用筛选内的猫爪站点"){
+                    Button("启用筛选内的外部站点"){
                         feed.sites=feed.sites.map{site in
                             var s=site
                             if matches(site) && site.plugin=="cat" && !site.utility {s.enabled=true}
