@@ -4,6 +4,7 @@ let server
 exports.start=()=>new Promise((done,reject)=>{
   server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','application/json')
+    if(req.url==='/website' || req.url==='/website/api/session') return res.end(JSON.stringify({ok:true,forwarded:!!req.headers['x-ruins-session']}))
     if(req.url==='/config')return res.end(JSON.stringify({video:{sites:[{key:'mock',api:'/spider/mock/3',type:3}]}}))
     if(req.url==='/spider/mock/3/search' && req.method==='POST')return res.end(JSON.stringify({list:[{vod_id:'demo',vod_name:'Island'}]}))
     if(req.url==='/spider/mock/3/detail')return res.end(JSON.stringify({list:[{vod_id:'demo',vod_name:'Island',vod_play_url:'Demo$clip'}]}))

@@ -79,7 +79,7 @@ print("PASS: disabled JS and JAR, relative scripts, opaque IDs, Type 4, HTML pla
 
 let sample07=URL(string:"https://example.org/config")!
 let cat07=try BoxFeed.parse(Data(#"{"video":{"sites":[{"key":"nodejs_demo","type":3,"api":"/spider/demo/3","name":"猫爪示例"},{"api":"https://other.example.org/spider/unknown/3"}]}}"#.utf8),base:sample07,name:"")
-precondition(cat07.sites.count==1 && cat07.sites[0].engine=="外部接口" && !cat07.sites[0].enabled)
+precondition(cat07.sites.count==1 && cat07.sites[0].engine=="猫爪" && !cat07.sites[0].enabled)
 let local07=try BoxFeed.parse(Data(#"{"spider":"./bundle.jar;md5;abc","sites":[{"type":3,"api":"csp_Guide"},{"type":3,"api":"./lib/drpy2.min.js","ext":"./rules/demo.js"},{"type":3,"api":"csp_Json","ext":"https://example.org/api.php/"}]}"#.utf8),base:sample07,name:"")
 precondition(local07.sites.map(\.engine)==["本地 JAR","drpy","CMS"])
 precondition(local07.sites[0].jar?.path=="/bundle.jar" && local07.sites[1].api.path=="/rules/demo.js")
@@ -87,20 +87,48 @@ let video07=try BoxSite.playback(Data(#"{"url":["高清","/vod.mp4"]}"#.utf8),ba
 precondition(video07.0.path=="/vod.mp4")
 print("PASS: cat service origin, local JAR, drpy, native CMS and multiple playback URLs")
 
-let localConfig08=URL(string:"http://192.168.1.22:8080/config")!
+let localConfig08=CatDevice.config
 let localFeed08=try BoxFeed.parse(Data(#"{"video":{"sites":[{"api":"/spider/demo/3","name":"本机","type":3}]}}"#.utf8),base:localConfig08,name:"Test")
-precondition(localFeed08.sites[0].engine=="外部接口")
+precondition(localFeed08.sites[0].engine=="本机")
 precondition(BoxHit.link(localConfig08.absoluteString,base:sample07)==nil)
-precondition(BoxHit.link("/spider/demo/3/proxy/a",base:localConfig08)?.port==8080)
-print("PASS: external config scope and LAN proxy")
+precondition(BoxHit.link("/spider/demo/3/proxy/a",base:localConfig08)?.port==CatDevice.port)
+print("PASS: private loopback site scope and local proxy")
 
+let release09=try CatRelease.read(Data(#"{"catpaw":{"url":"http://oss4liview.moji.com/thd_file/2026/12/24/a4b4c053612689e189c086934e7d0ca9.jpg","md5":"8710ed25d632befe7e8ace73d2103fb4","size":6918949}}"#.utf8))
+precondition(release09.url==CatDevice.source)
+precondition((try? release09.verify(Data("truncated".utf8)))==nil)
+precondition((try? CatRelease.read(Data(#"{"url":"https://example.org/module.js","md5":"8710ed25d632befe7e8ace73d2103fb4","size":6918949}"#.utf8)))==nil)
 let hit09=try BoxHit.decode(Data(#"{"list":[{"vod_id":"Ruins","vod_name":"Island Demo","vod_play_from":"Live","vod_play_url":"Island Demo$https://example.org/test.mp4"}]}"#.utf8),site:localFeed08.sites[0])[0]
 precondition(hit09.lines[0].episodes[0].action?.raw=="https://example.org/test.mp4")
-print("PASS: external service detail to playback")
+print("PASS: update manifest, allowed origin, truncated module, Cat detail to playback")
 
 let options09=BoxSite.playbackOptions(Data(#"{"url":["高清","/a.mp4",{"url":"/b.mp4"}],"header":{"User-Agent":"Test","Authorization":"secret","Referer":"https://example.org/"}}"#.utf8),base:sample07)
 precondition(options09.0.count==2 && options09.1.count==2 && options09.1["user-agent"]=="Test")
-let chinese10=BoxHit.link("/spider/小学课堂/3",base:localConfig08)!
+let updateCheck=DispatchSemaphore(value:0)
+Task.detached {
+    let dir=CatDevice.root
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:dir)}
+    let a=Data("previous".utf8),b=Data("replacement".utf8)
+    let old=CatDevice.hash(a),target=CatDevice.hash(b)
+    CatUpdates.prefs.set(old,forKey:"cat.current")
+    try a.write(to:dir.appendingPathComponent("service.cjs"))
+    try b.write(to:CatUpdates.file(target))
+    CatUpdates.queue(target)
+    let trial=try await CatUpdates.prepare()
+    precondition(trial==target)
+    let recovery=try await CatUpdates.prepare()
+    precondition(recovery==old)
+    CatUpdates.queue(target)
+    let success=try await CatUpdates.prepare()
+    CatUpdates.confirm(success)
+    precondition(CatUpdates.current==target && CatUpdates.prefs.string(forKey:"cat.previous")==old)
+    updateCheck.signal()
+}
+precondition(updateCheck.wait(timeout:.now()+10) == .success)
+print("PASS: module activation, simulated failed boot, rollback, quality options and header filtering")
+
+let chinese10=BoxHit.link("/spider/小学课堂/3",base:CatDevice.config)!
 precondition(chinese10.path.contains("小学课堂"))
 let header10=BoxSite.playbackOptions(Data(#"{"data":{"url":"/movie.mp4"},"headers":{"referer":"https://example.org/","cookie":"secret"}}"#.utf8),base:sample07)
 precondition(header10.1.count==1 && header10.1["referer"] != nil)
@@ -196,23 +224,14 @@ precondition(rotation.next([], previous: []).isEmpty)
 print("PASS: sample migration, provider rotation, working provider preference")
 
 
-func checkSubscriptionMigration() throws {
-    let suite = "RuinsMigration-" + UUID().uuidString
-    let prefs = UserDefaults(suiteName: suite)!
-    defer { prefs.removePersistentDomain(forName: suite) }
-    precondition(SubscriptionMigration.load(prefs).isEmpty)
-    let retired = BoxSite(name: "old", api: URL(string: "http://127.0.0.1:53892/spider/test/3")!,
-                          type: 3, plugin: "cat")
-    let old = BoxFeed(name: "built-in", url: sample07, sites: [retired], skipped: 0)
-    var mixed = localFeed08
-    mixed.sites.append(retired)
-    prefs.set(try JSONEncoder().encode([old, mixed, cat07]), forKey: "box.feeds")
-    prefs.set(retired.id, forKey: "home.site")
-    let migrated = SubscriptionMigration.load(prefs)
-    precondition(migrated.map(\.id) == [mixed.id, cat07.id])
-    precondition(migrated[0].sites == localFeed08.sites && migrated[1].sites == cat07.sites)
-    precondition(prefs.string(forKey: "home.site") == nil)
-    precondition(SubscriptionMigration.load(prefs).count == 2)
-}
-try checkSubscriptionMigration()
-print("PASS: empty install, loopback removal, external subscriptions and flags preserved")
+let manualShell = Data("module.exports = {catpaw: true}".utf8)
+precondition(ManualSource.recognizes(manualShell))
+precondition(!ManualSource.recognizes(Data("module.exports = {search: function(){}}".utf8)))
+let panelFixture = Data(#"{"video":{"sites":[{"api":"/spider/baseset/3","name":"Settings","type":3}]}}"#.utf8)
+let manualFeed = try BoxFeed.parse(panelFixture, base: CatDevice.config, name: "Manual")
+let externalFeed = try BoxFeed.parse(panelFixture, base: sample07, name: "Remote")
+precondition(manualFeed.runsLocally && manualFeed.sites[0].isPanel)
+precondition(!externalFeed.runsLocally && !externalFeed.sites[0].isPanel)
+let savedManualFeed = try JSONDecoder().decode(BoxFeed.self, from: JSONEncoder().encode(manualFeed))
+precondition(savedManualFeed.runsLocally && savedManualFeed.id == manualFeed.id)
+print("PASS: manual bootstrap recognition, saved local sources and provider-owned settings route")

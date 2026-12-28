@@ -84,6 +84,7 @@ struct SingleStation:View {
     @Environment(\.scenePhase) private var phase
     @State private var paused = false
     @State var term=""
+    @AppStorage("cat.node.consent") var token=""
     private var management:some View {
         ForEach($box.feeds){$feed in
             if feed.sites.contains(where:{$0.id==site.id}){
@@ -95,11 +96,14 @@ struct SingleStation:View {
             }
         }
     }
-    var live: BoxSite? { box.active.first { $0.id == site.id } }
+    var live:BoxSite? {box.active.first{$0.api==site.api && $0.plugin==site.plugin && ($0.id==site.id || CatDevice.local(site.api))}}
     var body:some View {
+        if let current = live, current.isPanel, token == CatDevice.bodyHash {
+            SourcePanel(site: current)
+        } else {
         ScrollView {
             VStack(alignment:.leading,spacing:16){
-                if let current = live {
+                if let current=live, !CatDevice.local(site.api) || token==CatDevice.bodyHash {
                     if !current.utility {
                         TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
                             .onSubmit{result.run(term,[current])}
@@ -113,14 +117,14 @@ struct SingleStation:View {
                     if !result.running && result.hasNext && !result.term.isEmpty {
                         Button("下一页"){result.run(result.term,[current],append:true)}
                     }
-                } else {
-                    Text("请在下方开启本站")
+                } else if CatDevice.local(site.api) {
+                    Text(token==CatDevice.bodyHash ? "请在下方开启本站":"请在订阅管理中重新授权并更新。")
                 }
                 management
             }.padding().frame(maxWidth:.infinity,alignment:.leading)
         }.background(Aurora(plum:true)).navigationTitle(site.name).navigationBarTitleDisplayMode(.inline)
-        .task(id: live?.id) {
-            guard let live else { result.stop(); return }
+        .task(id: (live?.id ?? "") + token) {
+            guard let live, !CatDevice.local(live.api) || CatDevice.allowed else { result.stop(); return }
             if result.results.isEmpty || !result.failures.isEmpty || result.results.first?.site.id != live.id {
                 result.run(term, [live])
             }
@@ -129,13 +133,14 @@ struct SingleStation:View {
             if state == .background { paused = true }
             if state == .active && paused {
                 paused = false
-                if let live,
+                if let live, !CatDevice.local(live.api) || CatDevice.allowed,
                    result.results.isEmpty || !result.failures.isEmpty {
                     result.run(result.term, [live])
                 }
             }
         }
         .onDisappear{result.stop()}
+        }
     }
 }
 struct HitCard:View {
@@ -173,6 +178,7 @@ struct ShelfLine:Identifiable {
 struct OnlineRows:View {
     @EnvironmentObject var box:BoxCatalog
     @AppStorage("home.site") var choice=""
+    @AppStorage("cat.node.consent") var token=""
     @State var lines=[ShelfLine]()
     @State var loaded=Set<String>()
     @State var covers=[String:Image]()
@@ -190,10 +196,10 @@ struct OnlineRows:View {
     @State private var generation = UUID()
     @State private var suspended = false
     var eligible: [BoxSite] {
-        box.active.filter { !$0.utility }
+        box.active.filter { !$0.utility && (!CatDevice.local($0.api) || token == CatDevice.bodyHash) }
     }
     var scope: [String] {
-        [choice] + eligible.map(\.id) + box.feeds.map { String($0.date.timeIntervalSince1970) }
+        [choice, token] + eligible.map(\.id) + box.feeds.map { String($0.date.timeIntervalSince1970) }
     }
 
     @MainActor func update() async {
@@ -258,6 +264,7 @@ struct OnlineRows:View {
                         publish("推荐", hits)
                     }
                 } catch { failure = site.name + " · " + error.localizedDescription }
+                if !received && !Task.isCancelled { await site.expireSession() }
             } else {
                 let working = Set(lines.compactMap { $0.hits.first?.site.id })
                 let candidates = rotation.next(sites, previous: working)
@@ -269,6 +276,7 @@ struct OnlineRows:View {
                                 try Task.checkCancellation()
                                 return (entry.name, try await entry.browse(), nil)
                             } catch {
+                                if !Task.isCancelled { await entry.expireSession() }
                                 return (entry.name, [], error.localizedDescription)
                             }
                         }
@@ -460,5 +468,76 @@ struct MoreSources:View {
         }.scrollContentBackground(.hidden).background(Aurora()).navigationTitle(hit.title)
         .task(id:choices.map(\.id)){results.run(hit.title,choices)}
         .onDisappear {results.stop()}
+    }
+}
+
+import WebKit
+
+// Render the provider's own management site inside its station route.
+private struct SourcePanel: View {
+    let site: BoxSite
+    @State private var request: URLRequest?
+    @State private var error = ""
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if !error.isEmpty {
+                VStack { Text(error); Button("重新连接") { attempt += 1 } }.padding()
+            } else if let request {
+                PanelWeb(request: request, error: $error).id(attempt)
+            } else { ProgressView("正在打开站点…") }
+        }
+        .navigationTitle(site.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("刷新") { attempt += 1 } }
+        .task(id: attempt) {
+            request = nil
+            error = ""
+            guard site.isPanel, CatDevice.allowed else { return }
+            do {
+                let url = CatDevice.config.deletingLastPathComponent().appendingPathComponent("website")
+                let next = try await CatDevice.request(url)
+                try Task.checkCancellation()
+                request = next
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+    }
+}
+struct PanelWeb:UIViewRepresentable {
+    let request:URLRequest
+    @Binding var error:String
+    func makeCoordinator()->Delegate {Delegate($error)}
+    func makeUIView(context:Context)->WKWebView {
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web=WKWebView(frame:.zero,configuration:config)
+        web.navigationDelegate=context.coordinator
+        web.allowsBackForwardNavigationGestures=true
+        web.load(request)
+        return web
+    }
+    func updateUIView(_ web:WKWebView,context:Context){}
+    final class Delegate:NSObject,WKNavigationDelegate {
+        var error:Binding<String>
+        init(_ error:Binding<String>){self.error=error}
+        func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
+            guard let url=action.request.url else {decisionHandler(.cancel);return}
+            if CatDevice.local(url) || (action.targetFrame?.isMainFrame==false && url.scheme=="https") {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                if url.scheme=="https",action.navigationType == .linkActivated {UIApplication.shared.open(url)}
+            }
+        }
+        func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError err:Error){
+            if (err as NSError).code != NSURLErrorCancelled {error.wrappedValue=err.localizedDescription}
+        }
+        func webView(_ webView:WKWebView,decidePolicyFor response:WKNavigationResponse,decisionHandler:@escaping(WKNavigationResponsePolicy)->Void){
+            if response.isForMainFrame,let http=response.response as? HTTPURLResponse,http.statusCode>=400 {
+                error.wrappedValue="配置中心请求失败 · HTTP \(http.statusCode)"
+                decisionHandler(.cancel)
+            } else {decisionHandler(.allow)}
+        }
     }
 }

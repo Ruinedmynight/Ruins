@@ -6,6 +6,7 @@ import Foundation
         let base=URL(string:"http://127.0.0.1:53951/spider/mock/3/")!
         func query(_ method:String,_ body:[String:String]) async throws ->[String:Any] {
             var req=URLRequest(url:base.appendingPathComponent(method),timeoutInterval:10)
+            req.setValue("simulator-only",forHTTPHeaderField:"X-Ruins-Session")
             req.setValue("application/json",forHTTPHeaderField:"Content-Type")
             req.httpMethod="POST"
             req.httpBody=try JSONSerialization.data(withJSONObject:body)
@@ -37,6 +38,6 @@ import Foundation
         }
         reader.cancelReading()
         precondition(count==24)
-        print("PASS: iOS simulator mock service search, detail, play, HTTP transfer and 24 AVFoundation frames")
+        print("PASS: iOS simulator NodeMobile fixture search, detail, play, HTTP transfer and 24 AVFoundation frames")
     }
 }

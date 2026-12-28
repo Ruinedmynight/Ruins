@@ -2,6 +2,10 @@ import SwiftUI
 
 struct BoxSettings:View {
     @EnvironmentObject var box:BoxCatalog
+    @State private var external=false
+    @AppStorage("cat.node.consent") private var consent=""
+    @State private var authorization: ManualSource?
+    @AppStorage("cat.server") private var catServer=""
     @State private var name=""
     @State private var url=""
     @State private var message=""
@@ -13,10 +17,21 @@ struct BoxSettings:View {
             Section {
                 TextField("名称（可选）",text:$name)
                 TextField("https://…/config.json",text:$url).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
+                if let path = Catalog.web(url)?.path.lowercased(), path.hasSuffix(".js") || path.hasSuffix(".js.md5") {
+                    Toggle("使用外部服务",isOn:$external)
+                    if external {TextField("猫爪服务地址",text:$catServer).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()}
+                }
                 if busy {ProgressView("正在校验并连接片源…")}
                 else {Button("添加订阅"){sync(url,name)}.disabled(url.isEmpty)}
             } header:{Text("TVBox 接口")} footer:{
-                Text("支持 TVBox、外部 /config、JS、JS.md5 和部分 drpy 规则。新增站点默认全部开启，搜索词会发给已启用的内容站。脚本可访问网络，请只添加可信订阅。")
+                Text("支持 TVBox、猫爪 /config、JS、JS.md5 和部分 drpy 规则。新增站点默认全部开启，搜索词会发给已启用的内容站。脚本可访问网络，请只添加可信订阅。")
+            }
+            Section {
+                Text("手动粘贴猫源的 index.js 或 index.js.md5，授权后在本机运行。登录请进入「全部站点」中源提供的配置站。").font(.caption).foregroundStyle(.secondary)
+                if consent==CatDevice.bodyHash && box.feeds.contains(where: { $0.runsLocally }) {
+                    NavigationLink {CatDashboard()} label:{Label("模块更新与自有片单",systemImage:"arrow.triangle.2.circlepath")}
+                    Button("撤销授权并请求停止",role:.destructive){CatDevice.revoke();consent="";message="已撤销。请完全退出应用以结束 Node 并释放资源。"}
+                }
             }
             NavigationLink {BridgeOptions()} label:{Label("Windows JAR 连接（可选）",systemImage:"desktopcomputer")}
             if !message.isEmpty {Text(message).font(.footnote)}
@@ -31,7 +46,7 @@ struct BoxSettings:View {
                         }
                     }
                     HStack {
-                        Button("更新"){sync(feed.url.absoluteString,feed.name)}
+                        Button("更新"){sync(feed.url.absoluteString,feed.name, updating: feed)}
                         Spacer()
                         Button("取消订阅",role:.destructive){pending=feed}
                     }.buttonStyle(.borderless)
@@ -39,15 +54,45 @@ struct BoxSettings:View {
             }
         }.disabled(busy).navigationTitle("TVBox 订阅").navigationBarTitleDisplayMode(.inline)
         .onDisappear{work?.cancel()}
+        .alert("允许在本机运行猫爪模块？", isPresented: Binding(get: { authorization != nil }, set: { if !$0 { authorization = nil } }), presenting: authorization) { source in
+            Button("取消",role:.cancel){}
+            Button("信任并启动") { activate(source) }
+        } message: { source in Text("来源 \(source.url.host ?? "")。第三方 Node 代码可访问应用内文件和网络、向片源发送搜索词。仅在信任来源时启用。默认每日检查更新，HTTPS 清单中的新模块可在下次启动自动生效，HTTP 清单需要另行确认。")}
         .confirmationDialog("移除该订阅？保留已加入媒体库的内容。",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),titleVisibility:.visible,presenting:pending){ f in
             Button("确认移除",role:.destructive){box.feeds.removeAll{$0.id==f.id}}
         }
     }
-    func sync(_ raw:String,_ title:String){
-        busy=true;message=""
-        work=Task {
-            defer {busy=false}
-            do {message=try await box.subscribe(raw,title);name="";url=""} catch {message=error.localizedDescription}
+    func sync(_ raw: String, _ title: String, updating feed: BoxFeed? = nil) {
+        let path = Catalog.web(raw)?.path.lowercased() ?? ""
+        let script = path.hasSuffix(".js") || path.hasSuffix(".js.md5")
+        let useServer = feed.map { !$0.runsLocally && $0.sites.contains { $0.plugin == "cat" } } ?? external
+        let server = script && useServer ? catServer : nil
+        busy = true
+        message = ""
+        work = Task {
+            defer { busy = false }
+            do {
+                message = try await box.subscribe(raw, title, externalServer: server)
+                if feed == nil { name = ""; url = ""; external = false }
+            } catch let source as ManualSource {
+                if !Task.isCancelled { authorization = source }
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    func activate(_ source: ManualSource) {
+        consent = CatDevice.bodyHash
+        UserDefaults.standard.set(CatDevice.bodyHash, forKey: "cat.node.consent")
+        busy = true
+        message = ""
+        work = Task {
+            defer { busy = false }
+            do {
+                let feed = try await source.fetch()
+                try Task.checkCancellation()
+                message = box.save(feed, checksum: source.url.pathExtension.lowercased() == "md5")
+                name = ""; url = ""; external = false
+            } catch { message = error.localizedDescription }
         }
     }
 }
@@ -178,6 +223,81 @@ struct BoxDetail:View {
             try db.keep(rows)
             if let i=index,let row=db.films.first(where:{$0.address==rows[i].address}) {play(row)}
             else {note="已加入媒体库"}
+        } catch {note=error.localizedDescription}
+    }
+}
+
+struct CatDashboard:View {
+    @EnvironmentObject var box:BoxCatalog
+    @AppStorage("cat.auto") var automatic=true
+    @AppStorage("cat.current") var current=CatDevice.bodyHash
+    @AppStorage("cat.pending") var pending=""
+    @AppStorage("cat.next") var next=""
+    @AppStorage("cat.previous") var previous=""
+    @AppStorage("cat.report") var report="等待首次检查"
+    @AppStorage("cat.lastCheck") var last=0.0
+    @State private var editing=""
+    @State private var busy=false
+    @State private var note=""
+    @State private var trust=false
+    var body:some View {
+        Form {
+            Section {
+                NodeVitals()
+                Text("模块 "+String(current.prefix(12))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Toggle("自动更新",isOn:$automatic)
+                Button("检查更新"){Task{busy=true;await CatUpdates.shared.check(manual:true);busy=false}}.disabled(busy)
+                if last>0 {Text("上次检查 "+Date(timeIntervalSince1970:last).formatted(date:.abbreviated,time:.shortened)).font(.caption)}
+                Text(report).font(.footnote).foregroundStyle(.secondary)
+                if !pending.isEmpty {
+                    Text("SHA-256\n"+pending).font(.caption.monospaced()).textSelection(.enabled)
+                    Button("核对后使用此版本"){trust=true}
+                    Button("忽略这个版本",role:.destructive){
+                        UserDefaults.standard.set(pending,forKey:"cat.blocked")
+                        pending="";report="已忽略。"
+                    }
+                }
+                if !next.isEmpty {
+                    Button("取消切换 "+String(next.prefix(10))){next="";UserDefaults.standard.removeObject(forKey:"cat.next");report="保留当前版本。"}
+                } else if !previous.isEmpty {
+                    Button("恢复上一版本",role:.destructive){
+                        UserDefaults.standard.set(current,forKey:"cat.blocked")
+                        CatUpdates.queue(previous)
+                    }
+                }
+            } footer:{Text("每日首次使用时检查。仅由 HTTPS 清单确认的版本可自动切换；其他更新需自行核对来源。完全退出后重新打开生效。若试启动失败，下次启动恢复原版。")}
+            Section {
+                TextEditor(text:$editing).frame(minHeight:96).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("保存到直播转点播"){Task{await store()}}.disabled(busy || editing.isEmpty)
+                if busy {ProgressView()}
+                if !note.isEmpty {Text(note).font(.footnote)}
+            } header:{Text("猫爪 · 我的 M3U")} footer:{Text("粘贴有权使用的 M3U 文本或播放列表网址，会替换本机猫爪的直播转点播片单。保存后可在聚合搜索中按频道名查找。部分模块会短暂缓存片单。")}
+        }.navigationTitle("猫爪管理").navigationBarTitleDisplayMode(.inline)
+        .alert("确认已核对模块来源和 SHA-256？",isPresented:$trust){
+            Button("取消",role:.cancel){}
+            Button("信任并安排更新"){if !pending.isEmpty {CatUpdates.queue(pending)}}
+        } message:{Text("模块可访问应用文件和网络。无法确认来源时请取消。")}
+    }
+    @MainActor func store() async {
+        busy=true;defer{busy=false}
+        do {
+            let text=editing.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard text.utf8.count<=500000,text.hasPrefix("#EXTM3U") || Catalog.web(text) != nil else {throw Issue("请提供 500 KB 内的 M3U 或可用网址。")}
+            let url=CatDevice.config.deletingLastPathComponent().appendingPathComponent("website/api/livetovod/url")
+            var req=try await CatDevice.request(url)
+            req.httpMethod="PUT"
+            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            req.httpBody=try JSONSerialization.data(withJSONObject:["url":text])
+            let data=try await Tracks.fetch(req)
+            guard let reply=try JSONSerialization.jsonObject(with:data) as? [String:Any],BoxHit.str(reply["code"])=="0" else {throw Issue("模块未确认保存。")}
+            var found=false
+            for i in box.feeds.indices {
+                if let j=box.feeds[i].sites.firstIndex(where:{CatDevice.local($0.api) && $0.api.path=="/spider/livetovod/3"}){
+                    box.feeds[i].sites[j].enabled=true
+                    found=true
+                }
+            }
+            note=found ? "已保存，已开启直播转点播。现在可以搜索频道名。":"已保存。请刷新本机猫爪订阅以显示站点。"
         } catch {note=error.localizedDescription}
     }
 }

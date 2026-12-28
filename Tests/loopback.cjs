@@ -36,6 +36,16 @@ async function test() {
     for (const route of ['/config', '/ruins/status']) {
       assert.equal((await fetch(base + route)).status, 403)
     }
+    const panel = base + '/website'
+    assert.equal((await fetch(panel)).status, 403)
+    const page = await fetch(panel, {headers})
+    assert.deepEqual(await page.json(), {ok:true,forwarded:false})
+    const cookie = page.headers.get('set-cookie').split(';')[0]
+    const session = await fetch(panel + '/api/session', {headers:{cookie,origin:base}})
+    assert.equal(session.status, 200)
+    assert.equal((await fetch(panel + '/api/session', {headers:{cookie,origin:'https://example.org'}})).status,403)
+    assert.equal((await fetch(base + '/config', {headers:{cookie}})).status, 403)
+    console.log('PASS: in-source panel session and origin isolation')
     const config = await (await fetch(base + '/config', {headers})).json()
     const api = config.video.sites[0].api
     assert.equal(api, '/spider/mock/3')

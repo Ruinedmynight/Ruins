@@ -2,17 +2,19 @@
 set -euo pipefail
 tmp="$1"
 id=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys;print(next(d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")))')
+node="$tmp/NodeMobile.xcframework/ios-arm64_x86_64-simulator"
 
-xcodebuild -quiet -project Ruins.xcodeproj -scheme Ruins -configuration Debug -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$tmp/dd" -sdk iphonesimulator SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+xcodebuild -quiet -project Ruins.xcodeproj -scheme Ruins -configuration Debug -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$tmp/dd" NODE_DIR="$node" -sdk iphonesimulator SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
 products="$tmp/dd/Build/Products/Debug-iphonesimulator"
 app="$products/Ruins.app"
 mkdir -p "$app/Frameworks" dist/screens
-for f in "$products/AMSMB2.framework";do
+for f in "$node/NodeMobile.framework" "$products/AMSMB2.framework";do
   if test -d "$f";then ditto "$f" "$app/Frameworks/$(basename "$f")";fi
 done
 cp "$tmp"/artdir/Ruins*.png "$app/"
 
-cp Runtime/Spider.js Runtime/Page.js "$app/"
+ditto "$tmp/node_modules" "$app/node_modules"
+cp Runtime/IslandNode.cjs Runtime/Spider.js Runtime/Page.js "$app/"
 plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$app/Info.plist"
 codesign --force --deep --sign - "$app"
 xcrun simctl install "$id" "$app"

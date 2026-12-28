@@ -50,7 +50,9 @@ struct BoxSite:Identifiable,Codable,Hashable {
         try Task.checkCancellation()
         guard plugin=="cat",!utility else {return []}
         let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
-        return try await search(keyword,page:1)
+        let fallback = try await search(keyword,page:1)
+        if fallback.isEmpty { await expireSession() }
+        return fallback
     }
     func search(_ term:String,page:Int) async throws->[BoxHit] {
         var p=["pg":String(page)]
@@ -79,7 +81,7 @@ struct BoxFeed:Identifiable,Codable {
     var date=Date()
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
-        r.setValue("Ruins/1.0.2 (iOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins/1.0.3 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
@@ -167,6 +169,7 @@ struct BoxHit:Identifiable {
             normalized=raw.addingPercentEncoding(withAllowedCharacters:.urlPathAllowed) ?? raw
         }
         guard let u=URL(string:normalized,relativeTo:base)?.absoluteURL else {return nil}
+        if CatDevice.local(base) && CatDevice.local(u) {return u}
         guard let checked=Catalog.web(u.absoluteString) else {return nil}
         if LAN.local(checked) && !LAN.local(base) {return nil}
         return checked
@@ -274,7 +277,7 @@ final class BoxXML:NSObject,XMLParserDelegate {
 }
 
 final class BoxCatalog:ObservableObject {
-    @Published var feeds: [BoxFeed] = SubscriptionMigration.load() {
+    @Published var feeds:[BoxFeed]=(try? JSONDecoder().decode([BoxFeed].self,from:UserDefaults.standard.data(forKey:"box.feeds") ?? Data())) ?? [] {
         didSet {UserDefaults.standard.set(try? JSONEncoder().encode(feeds),forKey:"box.feeds")}
     }
     var active:[BoxSite] {
@@ -285,7 +288,7 @@ final class BoxCatalog:ObservableObject {
         var seen=Set<String>()
         return feeds.flatMap(\.sites).filter{seen.insert($0.id).inserted}
     }
-    @MainActor func subscribe(_ raw:String,_ name:String) async throws->String {
+    @MainActor func subscribe(_ raw:String,_ name:String, externalServer: String? = nil) async throws->String {
         guard let u=Catalog.web(raw) else {throw Issue("请输入 HTTPS 或局域网 HTTP 订阅地址。")}
         var rawData=try await BoxFeed.get(u)
         let checksum=u.pathExtension.lowercased()=="md5"
@@ -301,8 +304,21 @@ final class BoxCatalog:ObservableObject {
         var feed:BoxFeed
         if scriptURL.pathExtension.lowercased()=="js" {
             let code=String(decoding:rawData.prefix(1500000),as:UTF8.self)
-            if code.contains("node:fs") || code.contains("require('fs')") || code.contains("require(\"fs\")") {
-                throw Issue("不支持在本机运行 Node 模块，请直接填写外部服务的 /config 地址。")
+            let cat = ManualSource.recognizes(rawData)
+            if cat && externalServer == nil {
+                let source = ManualSource(url: u, name: name)
+                guard CatDevice.allowed && feeds.contains(where: { $0.url == u && $0.runsLocally }) else {
+                    throw source
+                }
+                feed = try await source.fetch()
+            } else if cat || code.contains("node:fs") || code.contains("require('fs')") || code.contains("require(\"fs\")") {
+                guard let server = externalServer.flatMap(Catalog.web) else {
+                    throw Issue("此脚本需要外部服务，请填写服务地址或直接订阅 /config。")
+                }
+                let endpoint = server.lastPathComponent == "config" ? server : server.appendingPathComponent("config")
+                let data = try await BoxFeed.get(endpoint)
+                feed = try BoxFeed.parse(data, base: endpoint, name: name)
+                feed.url = feeds.contains(where: { $0.url == u && !$0.runsLocally }) ? u : endpoint
             } else {
                 let label=name.isEmpty ? scriptURL.lastPathComponent:name
                 let site=BoxSite(name:label,api:scriptURL,type:3,enabled:false,plugin:"js",digest:digest)
@@ -319,6 +335,11 @@ final class BoxCatalog:ObservableObject {
             feed=BoxFeed(name:name.isEmpty ? (u.host ?? "多仓"):name,url:u,sites:Array(all.prefix(200)),skipped:skipped+max(0,all.count-200))
         } else {feed=try BoxFeed.parse(rawData,base:u,name:name)}
         try Task.checkCancellation()
+        return save(feed, checksum: checksum)
+    }
+    @MainActor func save(_ value: BoxFeed, checksum: Bool) -> String {
+        var feed = value
+        let u = feed.url
         for n in feed.sites.indices {feed.sites[n].enabled=true}
         if let i=feeds.firstIndex(where:{$0.url==u}) {
             feed.id=feeds[i].id
