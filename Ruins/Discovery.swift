@@ -191,7 +191,7 @@ struct MetadataPanel:View {
             Button {query=term;tv=film.series != nil;note="";results=[];show=true} label:{Label("匹配海报与简介",systemImage:"wand.and.stars")}.font(.footnote)
             if !show && !note.isEmpty {Text(note).font(.caption).foregroundStyle(.secondary)}
         }.task(id:film.id) {
-            guard auto,(film.poster==nil || film.summary?.isEmpty != false),!film.demo else {return}
+            guard auto,(film.poster==nil || film.summary?.isEmpty != false) else {return}
             query=term;tv=film.series != nil
             await lookup(true)
         }.sheet(isPresented:$show){

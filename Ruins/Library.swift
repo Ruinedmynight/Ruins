@@ -31,10 +31,8 @@ struct Film: Identifiable, Codable {
     var ext:String?
     var externalPoster:Bool?
     var externalSummary:Bool?
-    var demo: Bool { address.hasPrefix("isle") && !local }
     var url: URL? {
         if let remote {return remote}
-        if demo { return Bundle.main.url(forResource: address, withExtension: "mp4") }
         if !local,let u=URL(string:address),CatDevice.local(u),u.path.hasPrefix("/spider/"),u.pathComponents.contains("proxy") {return u}
         return local ? Library.folder.appendingPathComponent(address) : Catalog.web(address)
     }
@@ -165,7 +163,6 @@ enum Catalog {
 struct Archive: Codable {
     var films: [Film] = []
     var servers: [Server] = []
-    var seeded = false
 
     enum Merge { case insert, refresh(String), playback }
 
@@ -226,7 +223,7 @@ final class Library: ObservableObject {
         }
     }
 
-    init(directory: URL = Library.folder, seed: Bool = true) {
+    init(directory: URL = Library.folder) {
         file = directory.appendingPathComponent("archive.json")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -234,8 +231,8 @@ final class Library: ObservableObject {
                 archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
             }
             writable = true
-            if seed && !archive.seeded && Bundle.main.url(forResource: "isle0", withExtension: "mp4") != nil {
-                try addShorts()
+            if archive.films.contains(where: Self.isBundledSample) {
+                try update { $0.films.removeAll(where: Self.isBundledSample) }
             }
         } catch { self.error = "无法打开媒体库。\(error.localizedDescription)" }
     }
@@ -260,14 +257,8 @@ final class Library: ObservableObject {
         Vault.erase(server.key)
     }
 
-    func addShorts() throws {
-        let shorts = ["落日航线", "潮汐灯塔", "星环之下"].enumerated().map { i, title in
-            Film(title: title, group: "Ruins 短片", address: "isle\(i)", duration: 20)
-        }
-        try update {
-            try $0.merge(shorts, as: .insert)
-            $0.seeded = true
-        }
+    private static func isBundledSample(_ film: Film) -> Bool {
+        !film.local && film.source == nil && ["isle0", "isle1", "isle2"].contains(film.address)
     }
 
     func sync(_ rows: [Film], from source: String) throws {

@@ -16,13 +16,14 @@ struct Spotlight: View {
     @EnvironmentObject private var nav: Navigation
     @State private var waiting = false
     @State private var art: URL?
+    @State private var refreshID = 0
     @State private var index = 0
 
     private var picks: [Film] {
         var ids = Set<UUID>()
         let recent = db.history.filter { $0.position > 0 }
-        let additions = db.films.reversed().filter { !$0.demo }
-        return Array((recent + additions + db.films).filter { ids.insert($0.id).inserted }.prefix(6))
+        let additions = Array(db.films.reversed())
+        return Array((recent + additions).filter { ids.insert($0.id).inserted }.prefix(6))
     }
 
     var body: some View {
@@ -49,7 +50,7 @@ struct Spotlight: View {
                     }.padding(.horizontal)
                 } else {
                     if waiting { ProgressView("正在加载站点推荐").padding(.horizontal) }
-                    OnlineRows(waiting: $waiting, art: $art, titles: $nav.suggestions, play: nav.play)
+                    OnlineRows(waiting: $waiting, retry: $refreshID, art: $art, titles: $nav.suggestions, play: nav.play)
                 }
                 if !db.history.isEmpty {
                     Text("最近观看").font(.title2.bold()).padding(.horizontal)
@@ -66,7 +67,10 @@ struct Spotlight: View {
         .navigationTitle("Ruins")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Menu { StationPicker() } label: { Label("推荐站点", systemImage: "slider.horizontal.3") }
+                Menu {
+                    Button("刷新推荐") { refreshID += 1 }
+                    StationPicker()
+                } label: { Label("推荐站点", systemImage: "slider.horizontal.3") }
             }
         }
         .background(Aurora())
@@ -208,7 +212,7 @@ struct FilmPage: View {
                         }
                     }.controlSize(.large)
                     if let summary = film.summary { Text(summary).lineSpacing(5) }
-                    if !film.demo { MetadataPanel(film: film) }
+                    MetadataPanel(film: film)
                     TrackEntry(film: film)
                     HStack {
                         Button("导入字幕") { nav.pick(.track(id, chat: false)) }

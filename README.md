@@ -1,10 +1,14 @@
 # Ruins
 
-面向 iPhone 与 iPad 的 SwiftUI 媒体播放器，最低系统版本 iOS 16。工程版本为 1.0.0（1），Bundle ID 为 `com.d2epsl2ep.ruins`。Ruins 与 Luma 的应用目录和钥匙串服务相互独立。安装后请重新导入片单、文件和服务器账号。
+面向 iPhone 与 iPad 的 SwiftUI 媒体播放器，最低系统版本 iOS 16。工程版本为 1.0.1（2），Bundle ID 为 `com.d2epsl2ep.ruins`。Ruins 与 Luma 的应用目录和钥匙串服务相互独立。安装后请重新导入片单、文件和服务器账号。
+
+## 1.0.1 更新
+
+移除内置视频，升级时清理三条旧示例记录。放映厅短时间内复用已加载的推荐，刷新失败保留同一组站点的上次结果。自动模式在无结果时轮换候选站点。可从右上角菜单手动刷新，单站失败时也可直接重试。
 
 ## 开始使用
 
-1. 在放映厅打开示例短片，或到「片源」导入文件。多选视频与同名 SRT、VTT 可自动配对。视频复制到应用目录，删除影片时保留源文件。
+1. 到「片源」导入文件。多选视频与同名 SRT、VTT 可自动配对。视频复制到应用目录，删除影片时保留源文件。
 2. 网络视频支持 HTTPS 和局域网 HTTP。片单使用 UTF-8 JSON 或 M3U，最大 4 MB。可参考 [剧集示例](Examples/series.json) 和 [片单示例](Examples/list.m3u)。HLS 使用视频直链入口。
 3. 在「片源 → 站源订阅」配置 TVBox 或猫爪。新增订阅默认开启站点，刷新保留已有开关。聚合搜索最多同时查询五个内容站。选择「仅媒体库」可以只查设备上的索引。
 4. 「媒体库」可切换收藏、剧集和历史，按分类过滤。长按海报可播放或收藏。详情页可导入字幕和弹幕、选择剧集、匹配海报、清除进度和移除影片。
@@ -21,7 +25,7 @@
 bash build-ipa.sh
 ```
 
-脚本会运行 Swift 样例测试，下载并校验 NodeMobile 18.20.4，交给 Xcode 解析 MPVKit 1.1.1 和 AMSMB2 4.0.3，生成图标与示例短片，打包设备版本。单独打开 Ruins.xcodeproj 需要自行提供 NODE_DIR、嵌入框架并复制资源。输出包括
+脚本会运行 Swift 样例测试，下载并校验 NodeMobile 18.20.4，交给 Xcode 解析 MPVKit 1.1.1 和 AMSMB2 4.0.3，生成图标与测试用短片（短片仅用于模拟器测试和 Windows 配套包），打包设备版本。单独打开 Ruins.xcodeproj 需要自行提供 NODE_DIR、嵌入框架并复制资源。输出包括
 
 - `dist/Ruins-nosign.ipa`，安装前需要为主程序及 NodeMobile、AMSMB2 框架签名。
 - `dist/Ruins-Bridge.zip`，可选的 Windows JAR 服务，使用说明见 [Bridge](Bridge/使用说明.txt)。

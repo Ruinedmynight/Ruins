@@ -25,7 +25,9 @@ import SwiftUI
 
     func run(_ query: String, _ sites: [BoxSite], append: Bool = false) {
         stop()
-        if !append || query != term {
+        var replacing = !append && query == term && sites.count == 1 && !results.isEmpty && results.allSatisfy { $0.site.id == sites.first?.id }
+        if replacing { page = 0 }
+        else if !append || query != term {
             results = []
             seen.removeAll()
             page = 0
@@ -55,6 +57,11 @@ import SwiftUI
                     guard !Task.isCancelled, let self else { group.cancelAll(); return }
                     self.progress += 1
                     if let error = batch.problem { self.failures.append(error) }
+                    if replacing && !batch.items.isEmpty {
+                        self.results = []
+                        self.seen.removeAll()
+                        replacing = false
+                    }
                     let fresh = batch.items.filter { self.seen.insert($0.id).inserted }
                     if !fresh.isEmpty {
                         self.results.append(contentsOf: fresh)
@@ -64,6 +71,7 @@ import SwiftUI
                 }
             }
             guard !Task.isCancelled else { return }
+            if replacing && self?.failures.isEmpty == true { self?.failures = ["站点未返回新内容，已保留上次结果。"] }
             self?.page = next
             self?.running = false
         }

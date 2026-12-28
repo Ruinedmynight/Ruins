@@ -119,7 +119,7 @@ enum Tracks {
                 }
             }
             candidates += fallback
-        } else if server == nil, !film.local, !film.demo, let url = film.url,
+        } else if server == nil, !film.local, let url = film.url,
                   url.query == nil, Film.formats.contains(film.format) {
             candidates = ["zh.srt", "srt", "vtt"].map { url.deletingPathExtension().appendingPathExtension($0) }
         }

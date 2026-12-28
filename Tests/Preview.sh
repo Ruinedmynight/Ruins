@@ -11,7 +11,7 @@ mkdir -p "$app/Frameworks" dist/screens
 for f in "$node/NodeMobile.framework" "$products/AMSMB2.framework";do
   if test -d "$f";then ditto "$f" "$app/Frameworks/$(basename "$f")";fi
 done
-ditto "$tmp/artdir" "$app"
+cp "$tmp"/artdir/Ruins*.png "$app/"
 
 ditto "$tmp/node_modules" "$app/node_modules"
 cp Runtime/IslandNode.cjs Runtime/Spider.js Runtime/Page.js "$app/"

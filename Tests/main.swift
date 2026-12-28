@@ -157,7 +157,13 @@ func checkRuinsArchive() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let list = "https://example.org/demo.json"
-    let library = Library(directory: directory, seed: false)
+    let prior = Library(directory: directory)
+    let samples = (0...2).map { Film(title: "Sample", group: "Ruins 短片", address: "isle\($0)") }
+    let userVideo = Film(title: "星环之下", group: "Ruins 短片", address: "isle0.mp4", local: true)
+    try prior.add(samples + [userVideo])
+    let migrated = Library(directory: directory)
+    precondition(migrated.films.map(\.id) == [userVideo.id])
+    let library = Library(directory: directory.appendingPathComponent("clean"))
     var row = Film(title: "Ruins.S01E03", group: "Series", address: "https://example.org/03.mp4")
     try library.sync([row, row], from: list)
     precondition(library.films.count == 1 && library.films.first?.episode == 3)
@@ -171,16 +177,16 @@ func checkRuinsArchive() throws {
     row.title = "New.S01E03"
     row.summary = "Publisher note"
     try library.sync([row], from: list)
-    let restored = Library(directory: directory, seed: false)
+    let restored = Library(directory: directory.appendingPathComponent("clean"))
     let film = restored.films[0]
     precondition(film.favorite && film.position == 32.5 && film.summary == "Personal note")
     precondition(film.title == row.title && film.id != row.id)
     try restored.unsubscribe(list)
     precondition(restored.films.count == 1 && restored.films[0].source == nil)
-    let index = directory.appendingPathComponent("archive.json")
+    let index = directory.appendingPathComponent("clean/archive.json")
     let broken = Data("invalid".utf8)
     try broken.write(to: index)
-    let locked = Library(directory: directory, seed: false)
+    let locked = Library(directory: directory.appendingPathComponent("clean"))
     precondition(locked.error != nil)
     do { try locked.add([row]); preconditionFailure("Overwrote damaged archive") } catch {}
     let bytes = try Data(contentsOf: index)
@@ -201,3 +207,18 @@ precondition(quotedItems.first?.title == "Demo, Part One")
 let rejectedHLS = try? Catalog.read(Data("#EXTM3U\n#EXT-X-ENDLIST\nhttps://example.org/sample.ts".utf8))
 precondition(rejectedHLS == nil)
 print("PASS: quoted M3U fields, duplicate URLs and HLS rejection")
+
+
+var rotation = HomeRotation()
+let providers = (0..<30).map { n in
+    BoxSite(name: "Test \(n)", api: URL(string: "https://example.org/provider/\(n)")!, type: 1)
+}
+let firstBatch = rotation.next(providers, previous: [])
+let secondBatch = rotation.next(providers, previous: [])
+precondition(firstBatch.count == 12 && secondBatch.count == 12)
+precondition(Set(firstBatch.map(\.id)).isDisjoint(with: secondBatch.map(\.id)))
+let thirdBatch = rotation.next(providers, previous: [providers[4].id])
+precondition(thirdBatch.first?.id == providers[4].id)
+precondition(Set((firstBatch + secondBatch + thirdBatch).map(\.id)).count == 30)
+precondition(rotation.next([], previous: []).isEmpty)
+print("PASS: sample migration, provider rotation, working provider preference")

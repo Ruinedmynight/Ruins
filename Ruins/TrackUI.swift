@@ -115,7 +115,7 @@ struct TrackPanel:View {
 extension Screening {
     @MainActor func loadTracks(_ f:Film) async {
         let server=db.server(f)
-        if autoTracks && !f.demo && f.subtitles.isEmpty && f.muteAutoSub != true {
+        if autoTracks && f.subtitles.isEmpty && f.muteAutoSub != true {
             var rows:[Cue]?
             if !f.local {rows=try? await Tracks.subtitle(f,server)}
             if rows==nil && UserDefaults.standard.bool(forKey:"autoOS") && !Task.isCancelled && db.films.first(where:{$0.id==f.id})?.subtitles.isEmpty==true {

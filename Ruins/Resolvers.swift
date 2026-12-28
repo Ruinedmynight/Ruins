@@ -18,8 +18,11 @@ struct MediaAction:Codable,Hashable {
 private actor CatSessions {
     static let shared=CatSessions()
     private var sessions=[String:Task<Bool,Never>]()
+    private var validUntil = [String: Date]()
+    func invalidate(_ api: URL) { validUntil[api.absoluteString] = nil }
     func initialize(_ api:URL) async {
         let key=api.absoluteString
+        if let expiry = validUntil[key], expiry > Date() { return }
         if let task=sessions[key] {_ = await task.value;return}
         let task=Task<Bool,Never>{
             do {
@@ -33,10 +36,15 @@ private actor CatSessions {
             } catch {return false}
         }
         sessions[key]=task
-        if !(await task.value) {sessions[key]=nil}
+        let success = await task.value
+        sessions[key] = nil
+        validUntil[key] = success ? Date().addingTimeInterval(300) : nil
     }
 }
 extension BoxSite {
+    func expireSession() async {
+        if plugin == "cat" && CatDevice.local(api) { await CatSessions.shared.invalidate(api) }
+    }
     var engine:String {
         if plugin=="cat" {return CatDevice.local(api) ? "本机":"猫爪"}
         if plugin=="cms" {return "CMS"}
@@ -68,7 +76,22 @@ extension BoxSite {
                 r.setValue("application/json",forHTTPHeaderField:"Content-Type")
                 r.httpBody=try JSONSerialization.data(withJSONObject:args.merging(extra){_,new in new})
                 if method.hasPrefix("home") || method=="category" {r.timeoutInterval=7}
-                let data=try await CatDevice.read(r)
+                let data: Data
+                do { data = try await CatDevice.read(r) }
+                catch {
+                    try Task.checkCancellation()
+                    guard CatDevice.local(api) else { throw error }
+                    let code = (error as? URLError)?.code
+                    let transient = code == .networkConnectionLost || code == .cannotConnectToHost
+                    let expired = code == .userAuthenticationRequired
+                    guard transient || expired else { throw error }
+                    await CatSessions.shared.invalidate(api)
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                    await CatSessions.shared.initialize(api)
+                    try Task.checkCancellation()
+                    guard CatDevice.allowed else { throw error }
+                    data = try await CatDevice.read(r)
+                }
                 if data.isEmpty || data==Data("null".utf8) {
                     if ["search","home","homeVideo","homeVod"].contains(method) {return Data(#"{"list":[]}"#.utf8)}
                     throw Issue("站点未返回内容。")
@@ -80,7 +103,10 @@ extension BoxSite {
             if op=="home" {
                 for method in ["homeVod","home","homeVideo"] {
                     try Task.checkCancellation()
-                    guard let data=try? await post(method) else {continue}
+                    let data: Data
+                    do { data = try await post(method) }
+                    catch let error as URLError where error.code == .timedOut { break }
+                    catch { continue }
                     if let items=try? BoxHit.decode(data,site:self),!items.isEmpty {return data}
                     if let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
                        let classes=root["class"] as? [[String:Any]] {

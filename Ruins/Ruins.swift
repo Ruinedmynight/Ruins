@@ -10,9 +10,7 @@ struct Cover: View {
             ZStack {
                 LinearGradient(colors:[.indigo,.teal.opacity(0.8),.black],startPoint:.topLeading,endPoint:.bottomTrailing)
                 Image(systemName:film.local ? "film":"play.circle").font(.largeTitle).foregroundStyle(.white.opacity(0.55))
-                if film.demo {
-                    Image(uiImage:UIImage(named:film.address) ?? UIImage()).resizable().scaledToFill()
-                } else if let poster=film.poster,let server=db.server(film),film.externalPoster != true {
+                if let poster=film.poster,let server=db.server(film),film.externalPoster != true {
                     PrivateCover(server:server,url:poster)
                 } else if let image = still,film.poster==nil {
                     Image(uiImage:image).resizable().scaledToFill()

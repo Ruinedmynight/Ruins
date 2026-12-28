@@ -81,6 +81,8 @@ struct SingleStation:View {
     let site:BoxSite
     let play:(Film)->Void
     @StateObject private var result=Aggregate()
+    @Environment(\.scenePhase) private var phase
+    @State private var paused = false
     @State var term=""
     @AppStorage("cat.node.consent") var token=""
     private var management:some View {
@@ -104,7 +106,10 @@ struct SingleStation:View {
                             .onSubmit{result.run(term,[current])}
                     }
                     if result.running {ProgressView("正在读取…")}
-                    else if result.results.isEmpty {Text(result.failures.first ?? "本站暂无首页内容，可尝试搜索。").foregroundStyle(.secondary)}
+                    else if result.results.isEmpty || !result.failures.isEmpty {
+                        Text(result.failures.first ?? "本站暂无首页内容，可尝试搜索。").foregroundStyle(.secondary)
+                        Button("重新加载") { result.run(result.term, [current]) }
+                    }
                     HitGrid(items:result.results,play:play)
                     if !result.running && result.hasNext && !result.term.isEmpty {
                         Button("下一页"){result.run(result.term,[current],append:true)}
@@ -115,7 +120,22 @@ struct SingleStation:View {
                 management
             }.padding().frame(maxWidth:.infinity,alignment:.leading)
         }.background(Aurora(plum:true)).navigationTitle(site.name).navigationBarTitleDisplayMode(.inline)
-        .task(id:(live?.id ?? "")+token){if let live, !CatDevice.local(site.api) || CatDevice.allowed {result.run("",[live])}}
+        .task(id: (live?.id ?? "") + token) {
+            guard let live, !CatDevice.local(live.api) || CatDevice.allowed else { result.stop(); return }
+            if result.results.isEmpty || !result.failures.isEmpty || result.results.first?.site.id != live.id {
+                result.run(term, [live])
+            }
+        }
+        .onChange(of: phase) { state in
+            if state == .background { paused = true }
+            if state == .active && paused {
+                paused = false
+                if let live, !CatDevice.local(live.api) || CatDevice.allowed,
+                   result.results.isEmpty || !result.failures.isEmpty {
+                    result.run(result.term, [live])
+                }
+            }
+        }
         .onDisappear{result.stop()}
     }
 }
@@ -160,74 +180,118 @@ struct OnlineRows:View {
     @State var covers=[String:Image]()
     @State var problem=""
     @Binding var waiting:Bool
-    @State var retry=0
+    @Binding var retry:Int
     @Binding var art:URL?
     @Binding var titles:[String]
     let play:(Film)->Void
-    var source:BoxSite? {
-        let options=box.active.filter{!$0.utility && (!CatDevice.local($0.api) || token==CatDevice.bodyHash)}
-        return options.first{$0.id==choice} ?? options.min{$0.priority<$1.priority}
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var rotation = HomeRotation()
+    @State private var lastSuccess = Date.distantPast
+    @State private var previousScope = [String]()
+    @State private var lastRetry = -1
+    @State private var generation = UUID()
+    @State private var suspended = false
+    var eligible: [BoxSite] {
+        box.active.filter { !$0.utility && (!CatDevice.local($0.api) || token == CatDevice.bodyHash) }
     }
+    var scope: [String] {
+        [choice, token] + eligible.map(\.id) + box.feeds.map { String($0.date.timeIntervalSince1970) }
+    }
+
     @MainActor func update() async {
-        lines=[];loaded=[];covers=[:];problem="";art=nil;titles=[]
-        guard let site=source else {waiting=false;problem="没有能展示推荐的内容站，请检查订阅授权或启用状态。";return}
-        waiting=true
-        defer {if !Task.isCancelled {waiting=false}}
-        if choice.isEmpty {
-            let eligible=box.active.filter{!$0.utility && (!CatDevice.local($0.api) || CatDevice.allowed)}.sorted{$0.priority<$1.priority}
-            var types=Set<String>()
-            let unique=eligible.filter{types.insert(String($0.name.split(separator:"|").last ?? "")).inserted}
-            var seen=Set<String>()
-            let candidates=Array((Array(unique.prefix(4))+eligible).filter{seen.insert($0.id).inserted}.prefix(10))
-            await withTaskGroup(of:(String,[BoxHit]).self){group in
-                var pending=candidates.makeIterator()
-                func enqueue(_ entry:BoxSite){
-                    group.addTask {
-                        let hits=(try? await entry.browse()) ?? []
-                        return (entry.name,hits)
-                    }
-                }
-                for _ in 0..<4 {if let next=pending.next(){enqueue(next)}}
-                for await (name,hits) in group {
-                    if Task.isCancelled {group.cancelAll();return}
-                    if !hits.isEmpty {
-                        append(name,hits)
-                        waiting=false
-                    }
-                    if lines.count>=5 {group.cancelAll();return}
-                    if let next=pending.next(){enqueue(next)}
-                }
-            }
-            if !Task.isCancelled && lines.isEmpty {problem="推荐站点未返回内容，点此重试或从右上角指定站点。"}
+        let key = scope
+        let run = UUID()
+        generation = run
+        if previousScope != key {
+            previousScope = key
+            lines = []; loaded = []; covers = [:]; titles = []; art = nil
+            rotation = HomeRotation()
+            lastSuccess = .distantPast
+        } else if lastRetry == retry && !lines.isEmpty && problem.isEmpty && Date().timeIntervalSince(lastSuccess) < 180 {
+            waiting = false
             return
         }
-        do {
-            if site.plugin=="cat",let data=try? await site.rpc("classes"),
-               let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-               let classes=root["class"] as? [[String:Any]] {
-                if let hits=try? BoxHit.decode(data,site:site),!hits.isEmpty,!Task.isCancelled {append("推荐",hits)}
-                for row in classes.prefix(5){
-                    try Task.checkCancellation()
-                    let id=BoxHit.str(row["type_id"]),name=BoxHit.str(row["type_name"])
-                    if id.isEmpty || name.isEmpty || lines.contains(where:{$0.id==name}) {continue}
-                    if let raw=try? await site.rpc("category",id:id),let hits=try? BoxHit.decode(raw,site:site),!hits.isEmpty,!Task.isCancelled {
-                        append(name,hits)
+        lastRetry = retry
+        let sites = eligible
+        guard !sites.isEmpty else {
+            waiting = false
+            problem = "没有可用内容站，请检查授权和站点开关。"
+            return
+        }
+        let selected = sites.first { $0.id == choice }
+        waiting = lines.isEmpty
+        problem = ""
+        var received = false
+        var failure = ""
+        defer { if generation == run { waiting = false } }
+
+        func publish(_ name: String, _ hits: [BoxHit]) {
+            guard !hits.isEmpty, !Task.isCancelled, generation == run else { return }
+            if !received {
+                lines = []; loaded = []; covers = [:]; art = nil
+                received = true
+                lastSuccess = Date()
+            }
+            append(name, hits)
+        }
+
+        for attempt in 0...1 {
+            guard !Task.isCancelled, generation == run else { return }
+            if attempt == 1 {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            }
+            if let site = selected {
+                do {
+                    if site.plugin == "cat", let data = try? await site.rpc("classes"),
+                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        if let hits = try? BoxHit.decode(data, site: site) { publish("推荐", hits) }
+                        let categories = root["class"] as? [[String: Any]] ?? []
+                        for row in categories.prefix(5) {
+                            try Task.checkCancellation()
+                            let id = BoxHit.str(row["type_id"]), name = BoxHit.str(row["type_name"])
+                            guard !id.isEmpty, !name.isEmpty else { continue }
+                            if let raw = try? await site.rpc("category", id: id),
+                               let hits = try? BoxHit.decode(raw, site: site) { publish(name, hits) }
+                        }
+                    }
+                    if !received {
+                        try Task.checkCancellation()
+                        let hits = try await site.browse()
+                        publish("推荐", hits)
+                    }
+                } catch { failure = site.name + " · " + error.localizedDescription }
+                if !received && !Task.isCancelled { await site.expireSession() }
+            } else {
+                let working = Set(lines.compactMap { $0.hits.first?.site.id })
+                let candidates = rotation.next(sites, previous: working)
+                await withTaskGroup(of: (String, [BoxHit], String?).self) { group in
+                    var pending = candidates.makeIterator()
+                    func enqueue(_ entry: BoxSite) {
+                        group.addTask {
+                            do {
+                                try Task.checkCancellation()
+                                return (entry.name, try await entry.browse(), nil)
+                            } catch {
+                                if !Task.isCancelled { await entry.expireSession() }
+                                return (entry.name, [], error.localizedDescription)
+                            }
+                        }
+                    }
+                    for _ in 0..<4 { if let next = pending.next() { enqueue(next) } }
+                    for await (name, hits, message) in group {
+                        guard !Task.isCancelled, generation == run else { group.cancelAll(); return }
+                        if let message, failure.isEmpty { failure = name + " · " + message }
+                        publish(name, hits)
+                        if received && lines.count >= 5 { group.cancelAll(); return }
+                        if let next = pending.next() { enqueue(next) }
                     }
                 }
             }
-            if lines.isEmpty {
-                try Task.checkCancellation()
-                let hits=try await site.browse()
-                try Task.checkCancellation()
-                if hits.isEmpty {throw Issue("暂无推荐，可切换首页站源或搜索片名。")}
-                append("推荐",hits)
-            }
-        } catch {
-            guard !Task.isCancelled else {return}
-            let reason=error.localizedDescription
-
-            if !Task.isCancelled {problem=site.name+" · "+reason}
+            if received { return }
         }
+        guard !Task.isCancelled, generation == run else { return }
+        let reason = failure.isEmpty ? "站点暂未返回影片，可尝试搜索或更换站点。" : failure
+        problem = lines.isEmpty ? reason : "刷新失败，已保留上次推荐。\(reason)"
     }
     @ViewBuilder func cover(_ hit:BoxHit)->some View {
         if let image=covers[hit.id] {
@@ -289,7 +353,14 @@ struct OnlineRows:View {
             }
 
             if !problem.isEmpty {Button {retry+=1} label:{Label(problem+"  重试",systemImage:"arrow.clockwise").font(.footnote).padding(.horizontal)}}
-        }.task(id:choice+String(retry)+box.active.map(\.id).joined()){await update()}
+        }.task(id:scope + [String(retry)]) { await update() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { suspended = true }
+            if phase == .active && suspended {
+                suspended = false
+                if lines.isEmpty || !problem.isEmpty || Date().timeIntervalSince(lastSuccess) > 180 { retry += 1 }
+            }
+        }
     }
 }
 struct WatchDay:Codable {

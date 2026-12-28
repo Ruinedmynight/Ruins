@@ -56,8 +56,8 @@ cp Runtime/IslandNode.cjs Runtime/Spider.js Runtime/Page.js "$app/"
 cp LGPL-2.1.txt "$app/MPV-License.txt"
 plutil -insert UIBackgroundModes -json '["audio"]' "$app/Info.plist"
 plutil -insert NSLocalNetworkUsageDescription -string '用于访问您添加的局域网媒体服务器。' "$app/Info.plist"
-ditto "$tmp/artdir" "$app"
-for n in 0 1 2; do test -s "$app/isle$n.mp4"; done
+cp "$tmp"/artdir/Ruins*.png "$app/"
+if find "$app" -iname "*.mp4" | grep -q .; then echo "Unexpected bundled video"; exit 1; fi
 mv "$app/Ruins120.png" "$app/Icon60@2x.png"
 mv "$app/Ruins180.png" "$app/Icon60@3x.png"
 mv "$app/Ruins152.png" "$app/Icon76@2x~ipad.png"

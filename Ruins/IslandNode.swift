@@ -42,6 +42,9 @@ enum CatDevice {
     static func read(_ r:URLRequest) async throws->Data {
         guard let url=r.url,local(url) else {return try await Tracks.fetch(r)}
         let (bytes,response)=try await loop.data(for:r)
+        if let http = response as? HTTPURLResponse, [401, 403].contains(http.statusCode) {
+            throw URLError(.userAuthenticationRequired)
+        }
         try Net.check(response)
         guard bytes.count<=12_000_000 else {throw Issue("站点数据过大，请切换分类。")}
         return bytes

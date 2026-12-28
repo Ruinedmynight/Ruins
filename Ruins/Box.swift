@@ -50,7 +50,9 @@ struct BoxSite:Identifiable,Codable,Hashable {
         try Task.checkCancellation()
         guard plugin=="cat",!utility else {return []}
         let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
-        return try await search(keyword,page:1)
+        let fallback = try await search(keyword,page:1)
+        if fallback.isEmpty { await expireSession() }
+        return fallback
     }
     func search(_ term:String,page:Int) async throws->[BoxHit] {
         var p=["pg":String(page)]
@@ -79,7 +81,7 @@ struct BoxFeed:Identifiable,Codable {
     var date=Date()
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
-        r.setValue("Ruins/1.0.0 (iOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins/1.0.1 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
@@ -340,5 +342,28 @@ final class BoxCatalog:ObservableObject {
             feeds[i]=feed
         } else {feeds.append(feed)}
         return (checksum ? "MD5 一致 · ":"")+"已导入 \(feed.sites.count) 个站点，跳过 \(feed.skipped) 个。"
+    }
+}
+
+
+// Keep the last working providers near the front while rotating untried sites.
+struct HomeRotation {
+    private var offset = 0
+    mutating func next(_ sites: [BoxSite], previous: Set<String>, limit: Int = 12) -> [BoxSite] {
+        guard !sites.isEmpty, limit > 0 else { return [] }
+        let sorted = sites.sorted { $0.priority < $1.priority }
+        var kinds = Set<String>()
+        let diverse = sorted.filter { kinds.insert(String($0.name.split(separator: "|").last ?? "")).inserted }
+        var ids = Set<String>()
+        let pool = (Array(diverse.prefix(4)) + sorted).filter { ids.insert($0.id).inserted }
+        let start = offset % pool.count
+        var batch = Array(sorted.filter { previous.contains($0.id) }.prefix(min(3, limit)))
+        var included = Set(batch.map(\.id))
+        for step in 0..<pool.count where batch.count < limit {
+            let index = (start + step) % pool.count
+            if included.insert(pool[index].id).inserted { batch.append(pool[index]) }
+            offset = (index + 1) % pool.count
+        }
+        return batch
     }
 }
