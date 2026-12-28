@@ -34,3 +34,20 @@ extension BoxSite {
         plugin == "cat" && CatDevice.local(api) && api.deletingLastPathComponent().lastPathComponent == "baseset"
     }
 }
+
+
+extension BoxFeed {
+    // Management belongs to the service, even when its video list omits baseset.
+    var managementURL: URL? {
+        if runsLocally {
+            return CatDevice.config.deletingLastPathComponent().appendingPathComponent("website")
+        }
+        guard url.lastPathComponent == "config", Catalog.web(url.absoluteString) != nil,
+              sites.contains(where: { $0.plugin == "cat" && $0.api.scheme == url.scheme &&
+                  $0.api.host == url.host && $0.api.port == url.port }),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url?.deletingLastPathComponent().appendingPathComponent("website")
+    }
+}

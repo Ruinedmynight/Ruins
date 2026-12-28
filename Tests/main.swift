@@ -235,3 +235,19 @@ precondition(!externalFeed.runsLocally && !externalFeed.sites[0].isPanel)
 let savedManualFeed = try JSONDecoder().decode(BoxFeed.self, from: JSONEncoder().encode(manualFeed))
 precondition(savedManualFeed.runsLocally && savedManualFeed.id == manualFeed.id)
 print("PASS: manual bootstrap recognition, saved local sources and provider-owned settings route")
+
+
+// A provider can serve /website without listing a settings spider.
+precondition(!localFeed08.sites.contains(where: \.isPanel))
+precondition(localFeed08.managementURL?.path == "/website")
+precondition(localFeed08.managementURL?.port == CatDevice.port)
+var disabledSettings = manualFeed
+disabledSettings.sites[0].enabled = false
+precondition(disabledSettings.managementURL == localFeed08.managementURL)
+var hostedSettings = externalFeed
+hostedSettings.url = URL(string: "https://example.org/prefix/config?token=private")!
+precondition(hostedSettings.managementURL?.absoluteString == "https://example.org/prefix/website")
+hostedSettings.url = URL(string: "https://other.example.org/config")!
+precondition(hostedSettings.managementURL == nil)
+precondition(local07.managementURL == nil)
+print("PASS: provider management with missing/disabled settings site and external scope checks")

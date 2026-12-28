@@ -81,7 +81,7 @@ struct BoxFeed:Identifiable,Codable {
     var date=Date()
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
-        r.setValue("Ruins/1.0.3 (iOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins/1.0.4 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {

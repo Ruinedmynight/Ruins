@@ -109,7 +109,7 @@ struct Preferences: View {
                 NavigationLink("在线字幕") { Form { SubPreferences() }.navigationTitle("在线字幕") }
                 NavigationLink("海报与简介") { Form { MetadataOptions() }.navigationTitle("TMDB") }
             }
-            Section("Ruins 1.0.3") {
+            Section("Ruins 1.0.4") {
                 Link("AMSMB2 · LGPL 2.1", destination: URL(string: "https://github.com/amosavian/AMSMB2")!)
                 Link("MPVKit", destination: URL(string: "https://github.com/mpvkit/MPVKit")!)
             }

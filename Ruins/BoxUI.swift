@@ -27,7 +27,7 @@ struct BoxSettings:View {
                 Text("支持 TVBox、猫爪 /config、JS、JS.md5 和部分 drpy 规则。新增站点默认全部开启，搜索词会发给已启用的内容站。脚本可访问网络，请只添加可信订阅。")
             }
             Section {
-                Text("手动粘贴猫源的 index.js 或 index.js.md5，授权后在本机运行。登录请进入「全部站点」中源提供的配置站。").font(.caption).foregroundStyle(.secondary)
+                Text("手动粘贴猫源的 index.js 或 index.js.md5，授权后在本机运行。登录请点订阅名称，再点「配置与网盘登录」。").font(.caption).foregroundStyle(.secondary)
                 if consent==CatDevice.bodyHash && box.feeds.contains(where: { $0.runsLocally }) {
                     NavigationLink {CatDashboard()} label:{Label("模块更新与自有片单",systemImage:"arrow.triangle.2.circlepath")}
                     Button("撤销授权并请求停止",role:.destructive){CatDevice.revoke();consent="";message="已撤销。请完全退出应用以结束 Node 并释放资源。"}

@@ -21,6 +21,7 @@ async function run(){
   for(let i=0;i<180&&child.exitCode===null&&!fs.existsSync(dir+'/state');i++)await pause(200)
   assert.equal(fs.readFileSync(dir+'/state','utf8'),nonce+' ready')
   const config=await call('/config')
+  console.log('Provider lists baseset:',config.video.sites.some(s=>/\/baseset\//i.test(s.api)))
   const panel='http://127.0.0.1:'+port+'/website'
   assert.equal((await fetch(panel)).status,403)
   const first=await fetch(panel,{headers:{'X-Ruins-Session':nonce},redirect:'manual'})

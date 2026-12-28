@@ -56,7 +56,7 @@ enum OpenSubs {
         guard let u=c.url else {throw Issue("字幕查询地址无效。")}
         var r=URLRequest(url:u,timeoutInterval:15)
         r.setValue(key,forHTTPHeaderField:"Api-Key")
-        r.setValue("Ruins v1.0.3",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins v1.0.4",forHTTPHeaderField:"User-Agent")
         r.setValue("application/json",forHTTPHeaderField:"Accept")
         if let body {
             r.httpMethod="POST";r.setValue("application/json",forHTTPHeaderField:"Content-Type")
@@ -81,7 +81,7 @@ enum OpenSubs {
         let data=try await request("download",body:["file_id":row.id,"sub_format":"srt"])
         guard let info=try JSONSerialization.jsonObject(with:data) as? [String:Any],let link=info["link"] as? String,let u=Catalog.web(link),u.scheme=="https" else {throw Issue("未取得有效字幕下载地址。")}
         var request=URLRequest(url:u,timeoutInterval:20)
-        request.setValue("Ruins v1.0.3",forHTTPHeaderField:"User-Agent")
+        request.setValue("Ruins v1.0.4",forHTTPHeaderField:"User-Agent")
         return try Tracks.parse(try await Tracks.fetch(request,redirect:true),chat:false)
     }
     static func auto(_ f:Film,language:String) async throws->[Cue] {

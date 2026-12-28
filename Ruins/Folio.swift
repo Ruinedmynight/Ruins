@@ -49,6 +49,9 @@ struct StationList:View {
         let rows=sites.filter{(!enabled || $0.enabled) && (group.isEmpty || group==kind($0)) && (term.isEmpty || ($0.name.replacingOccurrences(of:"|",with:"").localizedCaseInsensitiveContains(term) || $0.name.localizedCaseInsensitiveContains(term)))}
         List {
             SubscriptionEntry().listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            ForEach(box.feeds) { feed in
+                SourcePanelLink(feed: feed)
+            }
             Section {
                 Toggle("仅已启用",isOn:$enabled)
                 Picker("分类",selection:$group){
@@ -99,7 +102,7 @@ struct SingleStation:View {
     var live:BoxSite? {box.active.first{$0.api==site.api && $0.plugin==site.plugin && ($0.id==site.id || CatDevice.local(site.api))}}
     var body:some View {
         if let current = live, current.isPanel, token == CatDevice.bodyHash {
-            SourcePanel(site: current)
+            SourcePanel(url: CatDevice.config.deletingLastPathComponent().appendingPathComponent("website"))
         } else {
         ScrollView {
             VStack(alignment:.leading,spacing:16){
@@ -473,9 +476,26 @@ struct MoreSources:View {
 
 import WebKit
 
-// Render the provider's own management site inside its station route.
+struct SourcePanelLink: View {
+    let feed: BoxFeed
+    var body: some View {
+        if let url = feed.managementURL {
+            NavigationLink {
+                SourcePanel(url: url)
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("配置与网盘登录").font(.headline)
+                        Text(feed.name).font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: { Image(systemName: "externaldrive.badge.person.crop") }
+            }
+        }
+    }
+}
+
 private struct SourcePanel: View {
-    let site: BoxSite
+    let url: URL
     @State private var request: URLRequest?
     @State private var error = ""
     @State private var attempt = 0
@@ -483,20 +503,21 @@ private struct SourcePanel: View {
     var body: some View {
         Group {
             if !error.isEmpty {
-                VStack { Text(error); Button("重新连接") { attempt += 1 } }.padding()
+                VStack(spacing: 16) { Text(error); Button("重新连接") { attempt += 1 } }.padding()
             } else if let request {
                 PanelWeb(request: request, error: $error).id(attempt)
-            } else { ProgressView("正在打开站点…") }
+            } else { ProgressView("正在打开源配置…") }
         }
-        .navigationTitle(site.name)
+        .navigationTitle("配置与网盘登录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("刷新") { attempt += 1 } }
         .task(id: attempt) {
             request = nil
             error = ""
-            guard site.isPanel, CatDevice.allowed else { return }
             do {
-                let url = CatDevice.config.deletingLastPathComponent().appendingPathComponent("website")
+                if CatDevice.local(url) && !CatDevice.allowed {
+                    throw Issue("请回到「站源订阅」，点该源的「更新」并授权本机运行。")
+                }
                 let next = try await CatDevice.request(url)
                 try Task.checkCancellation()
                 request = next
@@ -507,7 +528,7 @@ private struct SourcePanel: View {
 struct PanelWeb:UIViewRepresentable {
     let request:URLRequest
     @Binding var error:String
-    func makeCoordinator()->Delegate {Delegate($error)}
+    func makeCoordinator()->Delegate {Delegate($error, origin: request.url)}
     func makeUIView(context:Context)->WKWebView {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -520,15 +541,20 @@ struct PanelWeb:UIViewRepresentable {
     func updateUIView(_ web:WKWebView,context:Context){}
     final class Delegate:NSObject,WKNavigationDelegate {
         var error:Binding<String>
-        init(_ error:Binding<String>){self.error=error}
+        let origin: URL?
+        init(_ error:Binding<String>, origin: URL?){self.error=error;self.origin=origin}
         func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
             guard let url=action.request.url else {decisionHandler(.cancel);return}
-            if CatDevice.local(url) || (action.targetFrame?.isMainFrame==false && url.scheme=="https") {
+            let sameOrigin = url.scheme == origin?.scheme && url.host == origin?.host && url.port == origin?.port
+            if sameOrigin || (action.targetFrame?.isMainFrame==false && url.scheme=="https") {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
                 if url.scheme=="https",action.navigationType == .linkActivated {UIApplication.shared.open(url)}
             }
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError err: Error) {
+            if (err as NSError).code != NSURLErrorCancelled { error.wrappedValue = err.localizedDescription }
         }
         func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError err:Error){
             if (err as NSError).code != NSURLErrorCancelled {error.wrappedValue=err.localizedDescription}

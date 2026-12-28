@@ -196,6 +196,7 @@ struct SitePicker:View {
     }
     var body:some View {
         List {
+            SourcePanelLink(feed: feed)
             Section {
                 Picker("类型",selection:$genre) {
                     Text("全部类型").tag("")
