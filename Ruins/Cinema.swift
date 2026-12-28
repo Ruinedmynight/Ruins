@@ -1,0 +1,516 @@
+import SwiftUI
+import AVKit
+
+final class PlaybackClock:ObservableObject {
+    var value=0.0 {didSet{repeatSegment()}}
+    var duration=0.0
+    var jump:((Double)->Void)?
+    @Published var failed=false
+    @Published var pointA:Double?
+    @Published var pointB:Double?
+    private var seeking=false
+    func clearLoop(){pointB=nil;pointA=nil;seeking=false}
+    func repeatSegment(){
+        guard let a=pointA,let b=pointB,b>a,let jump,!failed else {return}
+        if value<b {seeking=false;return}
+        if !seeking {seeking=true;jump(a)}
+    }
+}
+
+struct Cinema: UIViewControllerRepresentable {
+    @EnvironmentObject var position:PlaybackClock
+    let film: Film
+    let speed: Float
+    let showChat: Bool
+    let library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    let captions:Bool
+    let delay:Double
+    let ended:(UUID)->Void
+    init(film: Film, speed: Float, showChat: Bool, library: Library, captions:Bool, delay:Double, ended:@escaping (UUID)->Void) {
+        self.captions=captions; self.delay=delay; self.ended=ended
+        self.film = film
+        self.speed = speed
+        self.showChat = showChat
+        self.library = library
+    }
+
+    func makeCoordinator() -> Session { Session(film, library, showChat) }
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.allowsPictureInPicturePlayback = true
+        vc.canStartPictureInPictureAutomaticallyFromInline = true
+        let session = context.coordinator
+        session.position=position
+        position.jump={ [weak session] seconds in
+            session?.player.seek(to:CMTime(seconds:seconds,preferredTimescale:600))
+        }
+        session.close = { dismiss() }
+        session.ended=ended; session.captions=captions; session.delay=delay
+        session.start(vc, speed)
+        return vc
+    }
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        let s=context.coordinator
+        s.film=film
+        if s.rate != speed {s.rate=speed;s.player.defaultRate=speed;if s.player.rate>0 {s.player.rate=speed}}
+        s.captions=captions; s.chat=showChat; s.delay=delay; s.ended=ended
+        s.tick(s.player.currentTime().seconds)
+    }
+    static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Session) {
+        coordinator.stop()
+        vc.player = nil
+    }
+}
+
+final class Session {
+    var film: Film
+    var rate:Float=1
+    let tracks=max(1,min(6,UserDefaults.standard.object(forKey:"density") as? Int ?? 4))
+    let alpha=UserDefaults.standard.object(forKey:"opacityChat") as? Double ?? 0.88
+    let db: Library
+    var chat: Bool
+    var captions=true
+    var delay=0.0
+    var ended:((UUID)->Void)?
+    let player = AVPlayer()
+    weak var position:PlaybackClock?
+    var loader:RangeLoader?
+    let gestures=TouchControl()
+    let caption = UILabel()
+    var lanes = [UILabel]()
+    weak var overlay: UIView?
+    var timer: Any?
+    var end: NSObjectProtocol?
+    var interrupted:NSObjectProtocol?
+    var status: NSKeyValueObservation?
+    var close: (() -> Void)?
+    var lastSave = Date()
+    var complete = false
+    var active = true
+    init(_ film: Film, _ db: Library, _ chat: Bool) {
+        self.film = film
+        self.db = db
+        self.chat = chat
+    }
+    func start(_ vc: AVPlayerViewController, _ speed: Float) {
+        guard let url = film.url else { failed(); return }
+        let item:AVPlayerItem
+        if let server=db.server(film) {
+            let adapter=RangeLoader(server,url,film.format);loader=adapter
+            item=AVPlayerItem(asset:adapter.asset())
+        } else {item=AVPlayerItem(url:url)}
+        gestures.attach(vc.view)
+        gestures.jump={ [weak self] seconds in
+            guard let p=self?.player,let length=p.currentItem?.duration.seconds,length.isFinite,p.currentTime().seconds.isFinite else {return}
+            p.seek(to:CMTime(seconds:min(length,max(0,p.currentTime().seconds+seconds)),preferredTimescale:600))
+        }
+        gestures.toggle={ [weak player] in if player?.rate==0 {player?.play()} else {player?.pause()} }
+        player.replaceCurrentItem(with: item)
+        vc.player = player
+        if let view = vc.contentOverlayView {
+            overlay = view
+            caption.textAlignment = .center
+            caption.textColor = .white
+            caption.font = .boldSystemFont(ofSize: CGFloat(UserDefaults.standard.object(forKey:"subtitleSize") as? Double ?? 19))
+            caption.numberOfLines = 3
+            caption.shadowColor = .black
+            caption.shadowOffset = CGSize(width: 1, height: 1)
+            view.addSubview(caption)
+            for _ in 0..<tracks {
+                let label = UILabel()
+                label.font = .boldSystemFont(ofSize: 17)
+                label.textColor = .white;label.alpha=alpha
+                label.shadowColor = .black
+                label.shadowOffset = CGSize(width: 1, height: 1)
+                view.addSubview(label)
+                lanes.append(label)
+            }
+        }
+        status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            if item.status == .failed { DispatchQueue.main.async { self?.failed() } }
+        }
+        interrupted=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:item,queue:.main){ [weak self] _ in self?.failed() }
+        end = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            self?.complete = true
+            self?.save()
+            if let self, self.active { self.ended?(self.film.id) }
+        }
+        timer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
+            self?.tick(time.seconds)
+        }
+        if film.position > 0 { player.seek(to: CMTime(seconds: film.position, preferredTimescale: 600)) }
+        rate=speed
+        player.defaultRate = speed
+        player.play()
+    }
+    func failed() {
+        guard active else { return }
+        if let position {position.failed=true} else {close?()}
+    }
+    func save() {
+        let seconds = player.currentTime().seconds
+        let duration = player.currentItem?.duration.seconds ?? 0
+        guard seconds.isFinite, seconds > 0, player.currentItem?.status == .readyToPlay else { return }
+        db.change(film.id) {
+            $0.watched = Date()
+            $0.duration = duration.isFinite && duration > 0 ? duration : 0
+            $0.position = complete || $0.duration == 0 ? 0 : seconds
+        }
+        lastSave = Date()
+    }
+    func tick(_ t: Double) {
+        guard active, t.isFinite else { return }
+        if t>=0 {position?.value=t}
+        if let d=player.currentItem?.duration.seconds,d.isFinite {position?.duration=d}
+        if player.rate > 0 { complete = false }
+        if Date().timeIntervalSince(lastSave) > 10 { save() }
+        guard let bounds = overlay?.bounds else { return }
+        caption.frame = CGRect(x: 10, y: bounds.height * 0.73, width: max(0, bounds.width-20), height: 78)
+        caption.text = captions ? film.subtitles.last { $0.start <= t-delay && t-delay < $0.end }?.text : nil
+        lanes.forEach { $0.isHidden = true }
+        guard chat, !film.comments.isEmpty, lanes.count == tracks else { return }
+        var low = 0, high = film.comments.count
+        while low < high {
+            let mid = (low + high) / 2
+            if film.comments[mid].start <= t { low = mid + 1 } else { high = mid }
+        }
+
+        for i in max(0,low-tracks)..<low {
+            let cue = film.comments[i]
+            guard t < cue.end else { continue }
+            let label = lanes[i % tracks]
+            label.isHidden = false
+            if label.text != cue.text { label.text = cue.text; label.sizeToFit() }
+            let x = bounds.width - CGFloat((t-cue.start)/6) * (bounds.width + label.bounds.width)
+            label.frame.origin = CGPoint(x: x, y: CGFloat(62 + (i % tracks)*24))
+        }
+    }
+    func stop() {
+        active = false
+        loader?.stop()
+        player.pause()
+        if let timer { player.removeTimeObserver(timer) }
+        if let end { NotificationCenter.default.removeObserver(end) }
+        if let interrupted {NotificationCenter.default.removeObserver(interrupted)}
+        status?.invalidate()
+        save()
+        ended = nil
+        close = nil
+    }
+}
+
+struct Screening: View {
+    let start:Film
+    @EnvironmentObject var db:Library
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("autoNext") var autoNext=false
+    @AppStorage("speed") var speed=1.0
+    @AppStorage("chat") var chat=true
+    @State private var captions=true
+    @State private var current:Film?
+    @State private var offset=0.0
+    @State private var queue=false
+    @State private var queueQuery=""
+    @State private var locked=false
+    @State private var descending=false
+    var playlist:[Film] {
+        let list=items.filter{queueQuery.isEmpty || ($0.label+" "+$0.title).localizedCaseInsensitiveContains(queueQuery)}
+        return descending ? Array(list.reversed()):list
+    }
+    @AppStorage("autoTracks") var autoTracks=true
+    @AppStorage("onlineChat") var onlineChat=true
+    @EnvironmentObject var box:BoxCatalog
+    @StateObject var clock=PlaybackClock()
+    @State private var lastClock=0.0
+    @State private var lastSample=Date()
+    @State var resolved:URL?
+    @State var phase=""
+    @State var reason=""
+    @State var pageLinks=[URL]()
+    @State var streamHeaders=[String:String]()
+    @AppStorage("introSeconds") var introSeconds=0
+    @State var hiddenPrompt=false
+    var activeAction:MediaAction? {if let route {return route.action};return (current ?? start).action}
+    var selectedAddress:String {route?.url.absoluteString ?? (current ?? start).address}
+    @State private var route:PlayLink?
+    @State private var revision=0
+    @AppStorage("tryRoutes") private var tryRoutes=false
+    @State private var attempted=Set<String>()
+    @State private var stopAt:Date?
+    @State var tracksPanel=false
+    @State var immersive=false
+    var film:Film {
+        var value=current ?? start
+        if let route {value.address=route.url.absoluteString;value.ext=route.url.pathExtension}
+        if let resolved {value.address=resolved.absoluteString;value.ext=resolved.pathExtension}
+        if let row=db.films.first(where:{$0.id==value.id}) {value.comments=row.comments;value.subtitles=row.subtitles;value.muteAutoSub=row.muteAutoSub;value.muteAutoChat=row.muteAutoChat}
+        return value
+    }
+    var items:[Film] {db.queue(for:start)}
+    @AppStorage("playerMode") var mode=0
+    var compatibility:Bool {mode==2 || (mode==0 && (film.useMPV || !streamHeaders.isEmpty || (resolved.map{CatDevice.local($0) && $0.path.contains("/proxy")} ?? false)))}
+    func adjacent(_ n:Int)->Film? {
+        guard let i=items.firstIndex(where:{$0.id==film.id}),items.indices.contains(i+n) else { return nil }
+        return items[i+n]
+    }
+
+    private var sessionKey: String { film.id.uuidString + selectedAddress + String(revision) }
+
+    private func switchTo(_ item: Film, line: PlayLink? = nil, resume: Bool = false) {
+        var next = item
+        if resume {
+            if clock.value > 0 { next.position = clock.value }
+        } else {
+            attempted.removeAll()
+            clock.clearLoop()
+            clock.duration = 0
+            clock.value = 0
+            offset = 0
+            hiddenPrompt = false
+        }
+        current = next
+        route = line
+        revision += 1
+        resolved = nil
+        streamHeaders.removeAll()
+        pageLinks.removeAll()
+        reason = ""
+        clock.failed = false
+    }
+
+    private func choose(_ url: URL) {
+        var copy = current ?? start
+        copy.position = max(0, clock.value)
+        current = copy
+        resolved = url
+        clock.failed = false
+    }
+
+    private func recover() {
+        locked = false
+        guard tryRoutes, attempted.count < 3 else { return }
+        if let url = resolved, let i = pageLinks.firstIndex(of: url), pageLinks.indices.contains(i + 1) {
+            attempted.insert(url.absoluteString)
+            choose(pageLinks[i + 1])
+            return
+        }
+        attempted.insert(selectedAddress)
+        if let other = film.routes?.first(where: { !attempted.contains($0.id) }) {
+            switchTo(current ?? start, line: other, resume: true)
+        }
+    }
+
+    private var options: some View {
+        Menu {
+            if pageLinks.count > 1 {
+                Menu("画质") {
+                    ForEach(pageLinks.indices, id: \.self) { i in
+                        Button("视频 \(i + 1) · \(pageLinks[i].pathExtension.uppercased())") { choose(pageLinks[i]) }
+                    }
+                }
+            }
+            Picker("播放内核", selection: $mode) {
+                Text("自动").tag(0)
+                Text("系统").tag(1)
+                Text("mpv").tag(2)
+            }
+            Toggle("自动连播", isOn: $autoNext)
+            Toggle("自动换线", isOn: $tryRoutes)
+            SegmentActions(clock: clock)
+            Picker("跳过片头", selection: $introSeconds) {
+                Text("关闭").tag(0)
+                ForEach([30, 60, 90, 120], id: \.self) { Text("\($0) 秒").tag($0) }
+            }
+            Menu("定时停止") {
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) 分钟") { stopAt = Date().addingTimeInterval(Double(minutes * 60)) }
+                }
+                Button("取消定时") { stopAt = nil }
+            }
+            Menu("字幕与弹幕") {
+                Toggle("显示弹幕", isOn: $chat)
+                Toggle("显示外挂字幕", isOn: $captions)
+                Button("提前半秒") { offset -= 0.5 }
+                Button("延后半秒") { offset += 0.5 }
+                Button("重置延迟（\(offset, specifier: "%.1f") 秒）") { offset = 0 }
+            }
+        } label: { Label("更多", systemImage: stopAt == nil ? "ellipsis.circle" : "moon.zzz") }
+    }
+
+    @ViewBuilder private var lines: some View {
+        if let choices = film.routes, choices.count > 1 {
+            Menu {
+                ForEach(choices) { link in
+                    Button { switchTo(current ?? start, line: link, resume: true) } label: {
+                        Label(link.name, systemImage: link.id == selectedAddress ? "checkmark" : "play")
+                    }
+                }
+            } label: { Label("切换线路", systemImage: "arrow.triangle.swap") }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 18) {
+            Button { dismiss() } label: { Label("关闭", systemImage: "chevron.down") }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(film.title).font(.headline).lineLimit(1)
+                Text((compatibility ? "mpv" : "AVPlayer") + "   /   " + (film.episode == nil ? film.format.uppercased() : film.label))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.orange).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            let liked = db.films.first { $0.id == film.id }?.favorite == true
+            Button { db.change(film.id) { $0.favorite.toggle() } } label: {
+                Label("收藏", systemImage: liked ? "heart.fill" : "heart")
+            }
+            lines
+            options
+        }.labelStyle(.iconOnly).padding(.horizontal).frame(minHeight: 52)
+    }
+
+    private var controls: some View {
+        HStack {
+            Button { if let row = adjacent(-1) { switchTo(row) } } label: {
+                Label("上一集", systemImage: "backward.end.fill")
+            }.disabled(adjacent(-1) == nil)
+            Spacer()
+            Menu {
+                Picker("倍速", selection: $speed) {
+                    ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
+                        Text("\(rate, specifier: "%g")×").tag(rate)
+                    }
+                }
+            } label: { Text("\(speed, specifier: "%g")×").font(.headline.monospacedDigit()) }
+            Spacer()
+            Button { tracksPanel = true } label: { Label("字幕与弹幕", systemImage: "captions.bubble") }
+            Spacer()
+            Button { queue = true } label: { Label("播放列表", systemImage: "list.bullet") }
+            Spacer()
+            Button { immersive = true } label: { Label("沉浸模式", systemImage: "arrow.up.left.and.arrow.down.right") }
+            Spacer()
+            Button { if let row = adjacent(1) { switchTo(row) } } label: {
+                Label("下一集", systemImage: "forward.end.fill")
+            }.disabled(adjacent(1) == nil)
+        }.labelStyle(.iconOnly).font(.title3).padding(.horizontal, 22).frame(height: 52)
+    }
+
+    @ViewBuilder private var surface: some View {
+        let id = film.id
+        if activeAction != nil && resolved == nil {
+            ResolvingCard(film: film, message: phase)
+        } else if compatibility {
+            CompatibleScreen(film: film, headers: streamHeaders, speed: Float(speed), captions: captions, delay: offset, chat: chat) {
+                advance(id)
+            }
+        } else {
+            Cinema(film: film, speed: Float(speed), showChat: chat, library: db, captions: captions, delay: offset, ended: advance)
+        }
+    }
+
+    private func advance(_ id: UUID) {
+        if autoNext, id == film.id, let next = adjacent(1) { switchTo(next) }
+    }
+
+    private var stage: some View {
+        ZStack {
+            surface.id(sessionKey + film.address)
+            if clock.failed {
+                VStack(spacing: 14) {
+                    Text("无法播放").font(.headline)
+                    Text(reason).font(.footnote).lineLimit(3)
+                    HStack {
+                        Button("重试") { switchTo(current ?? start, line: route, resume: true) }
+                        lines
+                        Button(compatibility ? "用系统播放" : "用 mpv 播放") { mode = compatibility ? 1 : 2 }
+                    }.buttonStyle(.bordered)
+                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
+            } else if clock.pointB == nil && !hiddenPrompt && (activeAction == nil || resolved != nil) {
+                EpisodePrompt(clock: clock, intro: introSeconds, auto: autoNext, next: adjacent(1),
+                              hide: { hiddenPrompt = true }, play: { switchTo($0) })
+            }
+            if immersive && locked { Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture {} }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if immersive {
+                HStack {
+                    Button { locked.toggle() } label: { Label("锁定触控", systemImage: locked ? "lock.fill" : "lock.open") }
+                    if !locked { Button { immersive = false } label: { Label("还原", systemImage: "arrow.down.right.and.arrow.up.left") } }
+                }.labelStyle(.iconOnly).padding().background(.ultraThinMaterial, in: Capsule()).padding(8)
+            }
+        }
+    }
+
+    private var queueSheet: some View {
+        NavigationStack {
+            List(playlist) { row in
+                Button { switchTo(row); queue = false } label: {
+                    HStack {
+                        Cover(film: row).frame(width: 78, height: 48).cornerRadius(7)
+                        VStack(alignment: .leading) {
+                            Text(row.title).lineLimit(2)
+                            if row.duration > 0 { ProgressView(value: min(1, row.position / row.duration)) }
+                        }
+                        Spacer()
+                        if row.id == film.id { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.orange) }
+                    }
+                }
+            }
+            .searchable(text: $queueQuery, prompt: "按标题或集数查找")
+            .navigationTitle("播放列表")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { Button(descending ? "倒序" : "正序") { descending.toggle() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { queue = false } }
+            }
+        }.presentationDetents([.medium, .large]).onDisappear { queueQuery = "" }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !immersive { header }
+            stage
+            if !immersive {
+                if let a = clock.pointA { SegmentStatus(a: a, b: clock.pointB, reset: clock.clearLoop) }
+                if !clock.failed && (activeAction == nil || resolved != nil) {
+                    SeekPanel(filmID: film.id, clock: clock).id(film.id)
+                }
+                controls
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .environmentObject(clock)
+        .preferredColorScheme(.dark)
+        .statusBarHidden(immersive)
+        .tint(.white)
+        .sheet(isPresented: $tracksPanel) { TrackPanel(film: film) }
+        .sheet(isPresented: $queue) { queueSheet }
+        .task(id: sessionKey) { await resolveAction() }
+        .task(id: film.id) { await loadTracks(film) }
+        .task(id: stopAt) {
+            guard let deadline = stopAt else { return }
+            do {
+                try await Task.sleep(nanoseconds: UInt64(max(0, deadline.timeIntervalSinceNow) * 1e9))
+                try Task.checkCancellation()
+                dismiss()
+            } catch {}
+        }
+        .onChange(of: mode) { _ in attempted.removeAll(); switchTo(current ?? start, line: route, resume: true) }
+        .onChange(of: clock.failed) { if $0 { recover() } }
+        .onAppear {
+            let audio = AVAudioSession.sharedInstance()
+            try? audio.setCategory(.playback, mode: .moviePlayback)
+            try? audio.setActive(true)
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { now in
+            let elapsed = now.timeIntervalSince(lastSample)
+            let delta = clock.value - lastClock
+            if elapsed > 0 && elapsed < 4 && delta > 0 && delta < elapsed * 3 && !clock.failed {
+                WatchDay.record(elapsed, current ?? start)
+            }
+            lastClock = clock.value
+            lastSample = now
+        }
+    }
+}

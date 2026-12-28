@@ -1,0 +1,22 @@
+name: Cat module integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cat.yml'
+      - 'Tests/Cat*'
+      - 'Runtime/IslandNode.cjs'
+      - 'Runtime/fetch/**'
+permissions:
+  contents: read
+jobs:
+  cat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify and run Cat in an offline container
+        run: bash Tests/Cat.sh

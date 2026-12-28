@@ -1,0 +1,24 @@
+Ruins 1.0 · Windows JAR 配套服务
+
+运行前
+请安装 JDK 17 或更高版本。只运行来源可信、自己了解的桌面 JVM 插件。插件拥有当前 Windows 用户的权限，程序不提供 Java 沙箱。服务使用 HTTP 明文，仅限自己信任的家庭局域网，切勿映射到公网。保持电脑和 iPhone 在同一局域网。
+
+体验步骤
+1. 解压整个压缩包。双击 Start.cmd，填写电脑正在使用的局域网 IPv4，例如 192.168.1.8。可在 Windows 设置的网络属性中查看。保持窗口打开。
+2. 在 iPhone 上进入Ruins「片源 → 站源订阅 → JAR 连接」，把窗口显示的 Bridge 地址和 Token 填入后保存。每次启动都会生成新 Token。
+3. 返回 TVBox 订阅页，粘贴窗口显示的 TVBox 地址。打开新增订阅，手动启用 JS Demo 与 csp_Island。
+4. 进入「搜索」并输入“落日”。JS 示例使用同源请求获取列表，再读取 HTML5 网页中的视频；JAR 示例由本机 Java 插件返回视频地址。两者都播放随附的原创无声短片。也可以在「添加网络地址」打开网页解析开关，填写同一主机和端口下的 /watch.html。
+5. 结束时按 Ctrl+C 关闭服务。程序不设置开机自启，不自动更改防火墙。如果连接失败，请检查同网段、路由器客户端隔离、iOS 局域网权限和防火墙对专用网络的访问限制。
+
+接口范围
+服务只开放固定的示例文件、示例订阅和带临时令牌的 /rpc。示例文件和登记的站点名称可由同网段访问。不要将私人影片替换到公开示例路径。不会接收来自订阅的 JAR 内容，也不会自动从 URL 下载插件。
+
+自有插件
+将自行审查过的桌面 Java JAR 放进 plugins 文件夹。用 UTF-8 编辑 plugins.properties，每行使用 csp_标识=plugins/文件.jar|完整类名|初始化参数。标识与订阅 sites[].api 一致。重启后重新填写令牌、刷新订阅并手动开启。该服务供个人使用，不要将地址分享给不可信的人。
+
+插件类需有公开无参构造函数，返回 JSON 字符串。参见 Island.java。
+可选 init(String extend) 与 homeVideoContent()
+searchContent(String key, boolean quick, String page) 或 searchContent(String key, boolean quick)
+detailContent(List<String> ids) 或 detailContent(String id)
+playerContent(String flag, String id, List<String> flags) 或 playerContent(String flag, String id)
+初始化参数仅从电脑本地的配置文件读取。Android classes.dex、依赖 Context、Android 原生库或其他手机框架的 JAR 无法直接在此 JVM 中运行。

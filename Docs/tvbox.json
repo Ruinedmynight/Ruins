@@ -1,0 +1,8 @@
+{
+  "sites": [
+    {"key":"video1","name":"示例 JSON","type":1,"api":"https://example.org/api.php/provide/vod/","searchable":1},
+    {"key":"video2","name":"示例 XML","type":0,"api":"/api.php/provide/vod/at/xml","searchable":1},
+    {"key":"video4","name":"示例 Type 4","type":4,"api":"https://example.org/vod","searchable":0},
+    {"key":"spider","name":"Windows JAR 示例","type":3,"api":"csp_Island"}
+  ]
+}

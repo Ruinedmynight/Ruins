@@ -1,0 +1,24 @@
+name: Cat site playback matrix
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        type: choice
+        options: [all, play]
+        default: all
+  push:
+    branches: [main]
+    paths: ['Runtime/IslandNode.cjs', 'Tests/Matrix*', '.github/workflows/sites.yml']
+permissions:
+  contents: read
+jobs:
+  sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash Tests/Matrix.sh
+        env:
+          FOCUS: ${{ inputs.scope || 'all' }}

@@ -1,0 +1,344 @@
+import Foundation
+import Combine
+import CryptoKit
+
+struct BoxSite:Identifiable,Codable,Hashable {
+    let name:String
+    let api:URL
+    let type:Int
+    var ext:String?
+    var enabled=true
+    var plugin:String?
+    var jar:URL?
+    var digest:String?
+    var utility:Bool {
+        plugin=="cat" && ["push","baseset","mypan","gengxin"].contains(api.deletingLastPathComponent().lastPathComponent)
+    }
+    var id:String {api.absoluteString+"|"+(ext ?? "")+(plugin.map{"|"+$0} ?? "")+(jar.map{"|"+$0.absoluteString} ?? "")}
+    func endpoint(_ params:[String:String]) throws->URL {
+        guard var c=URLComponents(url:api,resolvingAgainstBaseURL:false) else {throw Issue("无效站点地址")}
+        var q=params
+        if type==4,let ext,!ext.isEmpty {q["extend"]=ext}
+        let old=(c.queryItems ?? []).filter{q[$0.name]==nil}
+        c.queryItems=old+q.keys.sorted().map{URLQueryItem(name:$0,value:q[$0])}
+        c.percentEncodedQuery=c.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
+        guard let url=c.url else {throw Issue("无法构造站点查询")}
+        return url
+    }
+    func fetch(_ params:[String:String]) async throws->[BoxHit] {
+        let data:Data
+        if plugin != nil && plugin != "cms" {
+            let id=params["ids"] ?? "",wd=params["wd"] ?? ""
+            data=try await rpc(!id.isEmpty ? "detail":wd.isEmpty ? "home":"search",wd:wd,pg:params["pg"] ?? "1",id:id)
+        } else {data=try await BoxFeed.get(endpoint(params))}
+        return try BoxHit.decode(data,site:self,fallbackID:params["ids"])
+    }
+    var priority:Int {
+        if utility {return 5}
+        if plugin != "cat" {return 1}
+        if name.contains("秒播") || name.contains("动漫") || name.contains("短剧") {return 0}
+        if name.contains("直播") || name.contains("影视") {return 1}
+        return name.contains("4K") ? 3:2
+    }
+    func browse() async throws->[BoxHit] {
+        do {
+            let rows=try await search("",page:1)
+            if !rows.isEmpty {return rows}
+        } catch {
+            if plugin != "cat" || utility {throw error}
+        }
+        try Task.checkCancellation()
+        guard plugin=="cat",!utility else {return []}
+        let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
+        return try await search(keyword,page:1)
+    }
+    func search(_ term:String,page:Int) async throws->[BoxHit] {
+        var p=["pg":String(page)]
+        if type != 4 {p["ac"]="list"}
+        if !term.isEmpty {p["wd"]=term}
+        if type==4 && !term.isEmpty {p["quick"]="false"}
+        return try await fetch(p)
+    }
+    func details(_ hit:BoxHit) async throws->BoxHit {
+        if !hit.lines.isEmpty {return hit}
+        if hit.key.isEmpty {throw Issue("该条目没有详情编号。")}
+        var rows=try await fetch(["ac":type==0 || plugin=="cms" && api.path.contains("xml") ? "videolist":"detail","ids":hit.key])
+        if type==4 && rows.isEmpty {rows=try await fetch(["ids":hit.key])}
+        guard let row=rows.first(where:{$0.key==hit.key}) ?? (rows.count==1 ? rows.first:nil),!row.lines.isEmpty else {
+            throw Issue("该条目未返回剧集，可能是目录或需要登录的资源。请改选其他条目。")
+        }
+        return row
+    }
+}
+struct BoxFeed:Identifiable,Codable {
+    var id=UUID()
+    var name:String
+    var url:URL
+    var sites:[BoxSite]
+    var skipped:Int
+    var date=Date()
+    static func get(_ url:URL) async throws->Data {
+        var r=URLRequest(url:url,timeoutInterval:14)
+        r.setValue("Ruins/1.0.0 (iOS)",forHTTPHeaderField:"User-Agent")
+        return try await Tracks.fetch(r,redirect:true)
+    }
+    static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
+        guard let root=try JSONSerialization.jsonObject(with:data,options:[.json5Allowed]) as? [String:Any],
+              let rows=(root["sites"] ?? (root["video"] as? [String:Any])?["sites"]) as? [[String:Any]] else {throw Issue("需要带 sites 数组的 TVBox 配置，请使用单条配置网址。")}
+        var seen=Set<String>(),list=[BoxSite]()
+        for row in rows {
+            let type=Int(BoxHit.str(row["type"])) ?? 1
+            let raw=BoxHit.str(row["api"])
+            guard !raw.isEmpty,list.count<200 else {continue}
+            let label=BoxHit.str(row["name"])
+            var ext=row["ext"] as? String
+            if let obj=row["ext"],JSONSerialization.isValidJSONObject(obj),let bytes=try? JSONSerialization.data(withJSONObject:obj,options:[.sortedKeys]) {ext=String(decoding:bytes,as:UTF8.self)}
+            let plugin:String?,api:URL
+            var archive:URL?
+            if root["video"] != nil && raw.contains("/spider/") {
+                guard let u=BoxHit.link(raw,base:base),u.host==base.host,u.scheme==base.scheme,u.port==base.port else {continue}
+                api=u;plugin="cat"
+            } else if type==3 || type==10 {
+                if ["csp_json","csp_xml","csp_appysv2"].contains(raw.lowercased()),let path=ext,let u=BoxHit.link(path,base:base),path.contains("/") {
+                    api=u;plugin="cms";ext=nil
+                } else if raw.hasPrefix("csp_") {
+                    plugin=raw;api=base
+                    let path=BoxHit.str(row["jar"] ?? root["spider"]).components(separatedBy:";").first ?? ""
+                    if let u=BoxHit.link(path,base:base),u.pathExtension.lowercased()=="jar" {archive=u}
+                    if archive==nil {ext=nil}
+                }
+                else {
+                    guard let js=BoxHit.link(raw,base:base),js.pathExtension.lowercased()=="js" || type==10 else {continue}
+                    if let path=ext,let rule=BoxHit.link(path,base:base),rule.pathExtension.lowercased()=="js",js.lastPathComponent.lowercased().contains("dr") {
+                        api=rule;plugin="drpy";ext=nil
+                    } else {
+                        api=js;plugin="js"
+                        if let path=ext,path.hasPrefix("."),let resolved=BoxHit.link(path,base:base) {ext=resolved.absoluteString}
+                    }
+                }
+            } else {
+                guard [0,1,4].contains(type),let url=BoxHit.link(raw,base:base),raw.contains("/") else {continue}
+                api=url;plugin=nil
+            }
+            let site=BoxSite(name:label.isEmpty ? (api.host ?? "站点"):label,api:api,type:type,ext:ext,enabled:plugin==nil && BoxHit.str(row["searchable"]) != "0",plugin:plugin,jar:archive)
+            if seen.insert(site.id).inserted {list.append(site)}
+        }
+        guard !list.isEmpty else {throw Issue("未发现兼容的 TVBox 站点。请检查 sites、type 和 api。")}
+        return BoxFeed(name:name.isEmpty ? (base.host ?? "TVBox"):name,url:base,sites:list,skipped:rows.count-list.count)
+    }
+}
+struct PlayLink:Codable,Identifiable {
+    var name:String
+    var url:URL
+    var action:MediaAction?
+    var id:String {url.absoluteString}
+}
+struct BoxEpisode:Identifiable {
+    let name:String
+    let url:URL
+    var action:MediaAction?
+    var id:String {url.absoluteString}
+}
+struct BoxLine:Identifiable {
+    let id:Int
+    let name:String
+    let episodes:[BoxEpisode]
+}
+struct BoxHit:Identifiable {
+    let site:BoxSite
+    let key:String
+    let title:String
+    let poster:URL?
+    let note:String
+    let year:String
+    let info:String
+    let lines:[BoxLine]
+    var score:String = ""
+    var id:String {site.id+"|"+key}
+    var grouping:String {title.lowercased().filter{$0.isLetter || $0.isNumber}+"|"+year}
+    static func str(_ value:Any?)->String {
+        if let n=value as? NSNumber {return n.stringValue}
+        return (value as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    static func link(_ raw:String,base:URL)->URL? {
+        guard !raw.isEmpty else {return nil}
+        var normalized=raw
+        if raw.hasPrefix("/spider/"),raw.unicodeScalars.contains(where:{!$0.isASCII}){
+            normalized=raw.addingPercentEncoding(withAllowedCharacters:.urlPathAllowed) ?? raw
+        }
+        guard let u=URL(string:normalized,relativeTo:base)?.absoluteURL else {return nil}
+        if CatDevice.local(base) && CatDevice.local(u) {return u}
+        guard let checked=Catalog.web(u.absoluteString) else {return nil}
+        if LAN.local(checked) && !LAN.local(base) {return nil}
+        return checked
+    }
+    static func parseLines(_ names:String,_ paths:String,base:URL,site:BoxSite?=nil)->[BoxLine] {
+        let labels=names.components(separatedBy:"$$$")
+        var output=[BoxLine]()
+        for (i,line) in paths.components(separatedBy:"$$$").prefix(50).enumerated() {
+            var episodes=[BoxEpisode](),seen=Set<String>()
+            for part in line.components(separatedBy:"#").prefix(1500) {
+                let pair=part.split(separator:"$",maxSplits:1,omittingEmptySubsequences:false)
+                let plain=part.hasPrefix("http")
+                let raw=plain ? part:str(pair.last.map(String.init))
+                guard !raw.isEmpty else {continue}
+                let label=i<labels.count ? labels[i]:""
+                let direct=raw.hasPrefix("http") || raw.hasPrefix("/") || raw.hasPrefix(".")
+                let linkURL=direct ? link(raw,base:base):nil
+                let usePlugin=(site?.plugin != nil && site?.plugin != "cms") || (site?.type==4 && !direct)
+                let action:MediaAction?,u:URL
+                if usePlugin {
+                    let a=MediaAction(site:site,flag:label,raw:raw)
+                    guard let synthetic=URL(string:a.key) else {continue}
+                    u=synthetic;action=a
+                } else if let linkURL {
+                    u=linkURL
+                    action=["html","htm","php","aspx","jsp"].contains(u.pathExtension.lowercased()) ? MediaAction(site:nil,flag:label,raw:u.absoluteString,web:true):nil
+                } else {continue}
+                guard seen.insert(u.absoluteString).inserted else {continue}
+                let title=(!plain && pair.count==2) ? String(pair[0]):""
+                episodes.append(BoxEpisode(name:title.isEmpty ? "正片":title,url:u,action:action))
+            }
+            if !episodes.isEmpty {output.append(BoxLine(id:i,name:i<labels.count && !labels[i].isEmpty ? labels[i]:"线路 \(i+1)",episodes:episodes))}
+        }
+        return output
+    }
+    static func decode(_ data:Data,site:BoxSite,fallbackID:String?=nil) throws->[BoxHit] {
+        let rows:[[String:Any]]
+        if String(decoding:data.prefix(80),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}"))).hasPrefix("<") {
+            let delegate=BoxXML(),p=XMLParser(data:data)
+            p.delegate=delegate;p.shouldResolveExternalEntities=false
+            guard p.parse() else {throw Issue("XML 格式无效")}
+            rows=delegate.rows
+        } else {
+            var obj=try JSONSerialization.jsonObject(with:data,options:[.json5Allowed,.fragmentsAllowed])
+            if let text=obj as? String {obj=try JSONSerialization.jsonObject(with:Data(text.utf8))}
+            let dict=obj as? [String:Any]
+            let nested=dict?["data"] as? [String:Any]
+            let items=dict?["list"] ?? nested?["list"] ?? nested?["items"]
+            let value=items ?? dict?["items"] ?? dict?["data"] ?? obj
+            if let list=value as? [[String:Any]] {rows=list}
+            else if let item=value as? [String:Any],item["vod_id"] != nil || item["id"] != nil || (fallbackID != nil && item["vod_play_url"] != nil) {rows=[item]}
+            else {throw Issue("没有找到视频列表")}
+        }
+        var seen=Set<String>()
+        return rows.prefix(200).compactMap { row in
+            let returned=str(row["vod_id"] ?? row["id"])
+            let key=returned.isEmpty && rows.count==1 ? (fallbackID ?? ""):returned
+            let name=str(row["vod_name"] ?? row["name"] ?? row["title"])
+            let title=name.isEmpty && fallbackID != nil ? "影片详情":name
+            guard !key.isEmpty,!title.isEmpty,seen.insert(key).inserted else {return nil}
+            let lines=parseLines(str(row["vod_play_from"]),str(row["vod_play_url"] ?? row["play_url"]),base:site.api,site:site)
+            let summary=str(row["vod_content"]).replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression)
+            return BoxHit(site:site,key:key,title:title,poster:link(str(row["vod_pic"] ?? row["pic"] ?? row["poster"]),base:site.api),note:str(row["vod_remarks"]),year:str(row["vod_year"]),info:summary,lines:lines,score:str(row["vod_score"] ?? row["rating"]))
+        }
+    }
+    func films(_ line:BoxLine)->[Film] {
+        let multiple=line.episodes.count>1
+        return line.episodes.enumerated().map { i,ep in
+            var f=Film(title:multiple ? ep.name:title,group:site.name,address:ep.url.absoluteString,poster:poster,source:"box:"+site.id,summary:info)
+            if multiple {
+                f.series=title;f.seriesID=key+"|"+String(line.id);f.season=1
+                f.episode=Int(ep.name.filter(\.isNumber)) ?? i+1
+            }
+            f.year=Int(year);f.action=ep.action
+            var seen=Set<String>()
+            f.routes=lines.compactMap { l in
+                let match=l.id==line.id ? ep:l.episodes.first(where:{$0.name==ep.name}) ?? (l.episodes.count==1 && !multiple ? l.episodes.first:nil)
+                guard let m=match,seen.insert(m.id).inserted else {return nil}
+                return PlayLink(name:l.name,url:m.url,action:m.action)
+            }
+            return f
+        }
+    }
+}
+
+final class BoxXML:NSObject,XMLParserDelegate {
+    var rows=[[String:Any]](),fields=[String:Any](),labels=[String](),paths=[String](),buffer=""
+    let mapping=["id":"vod_id","name":"vod_name","pic":"vod_pic","note":"vod_remarks","year":"vod_year","des":"vod_content"]
+    func parser(_ parser:XMLParser,didStartElement name:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
+        buffer=""
+        if name=="video" {fields=[:];labels=[];paths=[]}
+        if name=="dd" {labels.append(attributes["flag"] ?? "")}
+    }
+    func parser(_ parser:XMLParser,foundCharacters text:String){buffer+=text}
+    func parser(_ parser:XMLParser,foundCDATA data:Data){buffer+=String(decoding:data,as:UTF8.self)}
+    func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?) {
+        if let k=mapping[name] {fields[k]=buffer}
+        if name=="dd" {paths.append(buffer.trimmingCharacters(in:.whitespacesAndNewlines))}
+        if name=="video" {
+            fields["vod_play_from"]=labels.joined(separator:"$$$")
+            fields["vod_play_url"]=paths.joined(separator:"$$$")
+            rows.append(fields)
+        }
+    }
+}
+
+final class BoxCatalog:ObservableObject {
+    @Published var feeds:[BoxFeed]=(try? JSONDecoder().decode([BoxFeed].self,from:UserDefaults.standard.data(forKey:"box.feeds") ?? Data())) ?? [] {
+        didSet {UserDefaults.standard.set(try? JSONEncoder().encode(feeds),forKey:"box.feeds")}
+    }
+    var active:[BoxSite] {
+        var ids=Set<String>()
+        return feeds.flatMap(\.sites).filter{$0.enabled && ids.insert($0.id).inserted}
+    }
+    var directory:[BoxSite] {
+        var seen=Set<String>()
+        return feeds.flatMap(\.sites).filter{seen.insert($0.id).inserted}
+    }
+    @MainActor func subscribe(_ raw:String,_ name:String) async throws->String {
+        guard let u=Catalog.web(raw) else {throw Issue("请输入 HTTPS 或局域网 HTTP 订阅地址。")}
+        var rawData=try await BoxFeed.get(u)
+        let checksum=u.pathExtension.lowercased()=="md5"
+        let scriptURL=checksum ? u.deletingPathExtension():u
+        var digest:String?
+        if checksum {
+            let expected=String(decoding:rawData.prefix(256),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            rawData=try await BoxFeed.get(scriptURL)
+            let hash=Insecure.MD5.hash(data:rawData).map{String(format:"%02x",$0)}.joined()
+            guard expected==hash else {throw Issue("文件与发布的 MD5 不一致，请稍后刷新。")}
+            digest=hash
+        }
+        var feed:BoxFeed
+        if scriptURL.pathExtension.lowercased()=="js" {
+            let code=String(decoding:rawData.prefix(1500000),as:UTF8.self)
+            if u.absoluteString==CatDevice.address || code.contains("node:fs") || code.contains("require('fs')") {
+                let endpoint:URL
+                if u.absoluteString==CatDevice.address && !UserDefaults.standard.bool(forKey:"cat.external") {
+                    guard code.contains("catpaw") && code.contains("module.exports") else {throw Issue("猫爪引导格式已变化，保留原订阅。")}
+                    endpoint=CatDevice.config
+                } else {
+                    guard let server=Catalog.web(UserDefaults.standard.string(forKey:"cat.server") ?? "") else {throw Issue("此 Node 脚本需要提供外部服务地址。")}
+                    endpoint=server.lastPathComponent=="config" ? server:server.appendingPathComponent("config")
+                }
+                let request=try await CatDevice.request(endpoint)
+                let local=CatDevice.local(endpoint)
+                feed=try BoxFeed.parse(try await CatDevice.read(request),base:endpoint,name:name.isEmpty ? (local ? "猫爪 · 本机":"猫爪"):name)
+
+                feed.url=u
+            } else {
+                let label=name.isEmpty ? scriptURL.lastPathComponent:name
+                let site=BoxSite(name:label,api:scriptURL,type:3,enabled:false,plugin:"js",digest:digest)
+                feed=BoxFeed(name:label,url:u,sites:[site],skipped:0)
+            }
+        } else if let root=try? JSONSerialization.jsonObject(with:rawData,options:[.json5Allowed]) as? [String:Any],root["sites"]==nil,let children=root["urls"] as? [[String:Any]] {
+            var all=[BoxSite](),seen=Set<String>(),skipped=0
+            for child in children.prefix(10) {
+                try Task.checkCancellation()
+                guard let url=BoxHit.link(BoxHit.str(child["url"]),base:u),let data=try? await BoxFeed.get(url),let f=try? BoxFeed.parse(data,base:url,name:"") else {skipped+=1;continue}
+                all+=f.sites.filter{seen.insert($0.id).inserted};skipped+=f.skipped
+            }
+            guard !all.isEmpty else {throw Issue("多仓配置没有可用子订阅。")}
+            feed=BoxFeed(name:name.isEmpty ? (u.host ?? "多仓"):name,url:u,sites:Array(all.prefix(200)),skipped:skipped+max(0,all.count-200))
+        } else {feed=try BoxFeed.parse(rawData,base:u,name:name)}
+        try Task.checkCancellation()
+        for n in feed.sites.indices {feed.sites[n].enabled=true}
+        if let i=feeds.firstIndex(where:{$0.url==u}) {
+            feed.id=feeds[i].id
+            let states=Dictionary(uniqueKeysWithValues:feeds[i].sites.map{($0.id,$0.enabled)})
+            for n in feed.sites.indices {if let value=states[feed.sites[n].id] {feed.sites[n].enabled=value}}
+            feeds[i]=feed
+        } else {feeds.append(feed)}
+        return (checksum ? "MD5 一致 · ":"")+"已导入 \(feed.sites.count) 个站点，跳过 \(feed.skipped) 个。"
+    }
+}

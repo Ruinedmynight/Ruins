@@ -1,0 +1,8 @@
+dist/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+node_modules/
+*.class
+*.ipa

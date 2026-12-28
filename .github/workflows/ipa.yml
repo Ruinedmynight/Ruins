@@ -1,0 +1,53 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Ruins/**'
+      - 'Ruins.xcodeproj/**'
+      - '.github/workflows/ipa.yml'
+      - 'build-ipa.sh'
+      - 'Art.swift'
+      - 'Tests/**'
+      - 'Runtime/**'
+      - 'Bridge/**'
+      - 'Examples/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node Tests/runtime.cjs
+      - run: node Tests/compat.cjs
+      - run: npm ci --prefix Runtime/fetch --ignore-scripts --no-audit --no-fund
+      - run: node Tests/loopback.cjs
+      - run: bash build-ipa.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Ruins-iOS-nosign
+          path: dist/Ruins-nosign.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Ruins-Windows-Bridge
+          path: dist/Ruins-Bridge.zip
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v6
+        with:
+          name: iOS-preview
+          path: dist/screens/*.png
+          if-no-files-found: warn
+          retention-days: 7

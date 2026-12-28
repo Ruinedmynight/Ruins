@@ -1,0 +1,11 @@
+[
+  {
+    "title": "灯塔",
+    "series": "海岸日记",
+    "season": 1,
+    "episode": 2,
+    "url": "https://example.org/ep02.mp4",
+    "subtitle": "https://example.org/ep02.zh.srt",
+    "danmaku": "https://example.org/ep02.xml"
+  }
+]
