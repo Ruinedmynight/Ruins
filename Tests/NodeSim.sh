@@ -13,11 +13,18 @@ C
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios16.0-simulator" -isysroot "$sdk" -F"$target" -framework NodeMobile -Wl,-rpath,"$target" "$root/main.c" -o "$root/host"
 xcrun simctl boot "$id" || true
 xcrun simctl bootstatus "$id" -b
-xcrun simctl spawn "$id" "$root/host" --no-experimental-fetch "$root/IslandNode.cjs" "$root/mock" 53951 simulator-only &
+mkdir "$root/inbox" "$root/second"
+cp Tests/service.cjs "$root/second/"
+for pair in "mock 53951 simulator-only" "second 53952 second-only"; do
+  set -- $pair
+  printf '{"directory":"%s","port":%s,"nonce":"%s"}' "$root/$1" "$2" "$3" > "$root/inbox/$2.json"
+done
+xcrun simctl spawn "$id" "$root/host" --no-experimental-fetch "$root/IslandNode.cjs" --profiles "$root/inbox" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
-for i in {1..35};do test ! -s "$root/mock/state" || break;sleep 1;done
-cat "$root/mock/state"
+for i in {1..35};do if test -s "$root/mock/state" && test -s "$root/second/state"; then break; fi;sleep 1;done
+cat "$root/mock/state" "$root/second/state"
+grep -q "second-only ready" "$root/second/state"
 grep -q 'simulator-only ready' "$root/mock/state"
 url=http://127.0.0.1:53951
 test "$(curl -s -o /dev/null -w '%{http_code}' "$url/config")" = 403
@@ -31,4 +38,5 @@ test "$(curl -s -o /dev/null -w '%{http_code}' "$url/ruins/status")" = 403
 touch "$root/mock/stop"
 sleep 4
 grep -q stopped "$root/mock/state"
-echo "PASS: iOS simulator NodeMobile startup, private config, search and stop"
+curl -sf -H "X-Ruins-Session: second-only" http://127.0.0.1:53952/config | grep spider/mock
+echo "PASS: two NodeMobile workers and independent stop"

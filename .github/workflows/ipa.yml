@@ -30,6 +30,7 @@ jobs:
       - run: node Tests/compat.cjs
       - run: npm ci --prefix Runtime/fetch --ignore-scripts --no-audit --no-fund
       - run: node Tests/loopback.cjs
+      - run: node Tests/profiles.cjs
       - run: bash build-ipa.sh
       - uses: actions/upload-artifact@v6
         with:

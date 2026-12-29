@@ -4,17 +4,19 @@ import CryptoKit
 
 struct BoxSite:Identifiable,Codable,Hashable {
     let name:String
-    let api:URL
+    var api:URL
     let type:Int
     var ext:String?
     var enabled=true
     var plugin:String?
     var jar:URL?
     var digest:String?
+    var owner: UUID?
     var utility:Bool {
         plugin=="cat" && ["push","baseset","mypan","gengxin"].contains(api.deletingLastPathComponent().lastPathComponent)
     }
-    var id:String {api.absoluteString+"|"+(ext ?? "")+(plugin.map{"|"+$0} ?? "")+(jar.map{"|"+$0.absoluteString} ?? "")}
+    var endpointID:String {api.absoluteString+"|"+(ext ?? "")+(plugin.map{"|"+$0} ?? "")+(jar.map{"|"+$0.absoluteString} ?? "")}
+    var id: String { (owner.map { $0.uuidString + "|" } ?? "") + endpointID }
     func endpoint(_ params:[String:String]) throws->URL {
         guard var c=URLComponents(url:api,resolvingAgainstBaseURL:false) else {throw Issue("无效站点地址")}
         var q=params
@@ -81,7 +83,7 @@ struct BoxFeed:Identifiable,Codable {
     var date=Date()
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
-        r.setValue("Ruins/1.0.4 (iOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("Ruins/1.1.0 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
@@ -169,7 +171,7 @@ struct BoxHit:Identifiable {
             normalized=raw.addingPercentEncoding(withAllowedCharacters:.urlPathAllowed) ?? raw
         }
         guard let u=URL(string:normalized,relativeTo:base)?.absoluteURL else {return nil}
-        if CatDevice.local(base) && CatDevice.local(u) {return u}
+        if CatDevice.local(base) && CatDevice.local(u) && base.port == u.port {return u}
         guard let checked=Catalog.web(u.absoluteString) else {return nil}
         if LAN.local(checked) && !LAN.local(base) {return nil}
         return checked
@@ -277,12 +279,12 @@ final class BoxXML:NSObject,XMLParserDelegate {
 }
 
 final class BoxCatalog:ObservableObject {
-    @Published var feeds:[BoxFeed]=(try? JSONDecoder().decode([BoxFeed].self,from:UserDefaults.standard.data(forKey:"box.feeds") ?? Data())) ?? [] {
+    @Published var feeds: [BoxFeed] = BoxCatalog.loadSaved() {
         didSet {UserDefaults.standard.set(try? JSONEncoder().encode(feeds),forKey:"box.feeds")}
     }
     var active:[BoxSite] {
         var ids=Set<String>()
-        return feeds.flatMap(\.sites).filter{$0.enabled && ids.insert($0.id).inserted}
+        return feeds.filter { $0.profile?.allowed != false }.flatMap(\.sites).filter{$0.enabled && ids.insert($0.id).inserted}
     }
     var directory:[BoxSite] {
         var seen=Set<String>()
@@ -307,10 +309,10 @@ final class BoxCatalog:ObservableObject {
             let cat = ManualSource.recognizes(rawData)
             if cat && externalServer == nil {
                 let source = ManualSource(url: u, name: name)
-                guard CatDevice.allowed && feeds.contains(where: { $0.url == u && $0.runsLocally }) else {
+                guard let profile = feeds.first(where: { $0.url == u })?.profile, profile.allowed else {
                     throw source
                 }
-                feed = try await source.fetch()
+                feed = try await source.fetch(using: profile)
             } else if cat || code.contains("node:fs") || code.contains("require('fs')") || code.contains("require(\"fs\")") {
                 guard let server = externalServer.flatMap(Catalog.web) else {
                     throw Issue("此脚本需要外部服务，请填写服务地址或直接订阅 /config。")
@@ -343,10 +345,16 @@ final class BoxCatalog:ObservableObject {
         for n in feed.sites.indices {feed.sites[n].enabled=true}
         if let i=feeds.firstIndex(where:{$0.url==u}) {
             feed.id=feeds[i].id
+            let scoped = feeds[i].sites.first?.owner != nil
+            if scoped { for n in feed.sites.indices { feed.sites[n].owner = feed.id } }
             let states=Dictionary(uniqueKeysWithValues:feeds[i].sites.map{($0.id,$0.enabled)})
             for n in feed.sites.indices {if let value=states[feed.sites[n].id] {feed.sites[n].enabled=value}}
+            if let old = feeds[i].profile, old.port != feed.profile?.port { old.revoke() }
             feeds[i]=feed
-        } else {feeds.append(feed)}
+        } else {
+            for n in feed.sites.indices { feed.sites[n].owner = feed.id }
+            feeds.append(feed)
+        }
         return (checksum ? "MD5 一致 · ":"")+"已导入 \(feed.sites.count) 个站点，跳过 \(feed.skipped) 个。"
     }
 }

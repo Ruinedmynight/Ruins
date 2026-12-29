@@ -89,7 +89,7 @@ extension BoxSite {
                     try await Task.sleep(nanoseconds: 350_000_000)
                     await CatSessions.shared.initialize(api)
                     try Task.checkCancellation()
-                    guard CatDevice.allowed else { throw error }
+                    guard CatDevice.authorized(api) else { throw error }
                     data = try await CatDevice.read(r)
                 }
                 if data.isEmpty || data==Data("null".utf8) {

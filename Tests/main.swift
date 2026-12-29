@@ -106,23 +106,26 @@ let options09=BoxSite.playbackOptions(Data(#"{"url":["高清","/a.mp4",{"url":"/
 precondition(options09.0.count==2 && options09.1.count==2 && options09.1["user-agent"]=="Test")
 let updateCheck=DispatchSemaphore(value:0)
 Task.detached {
+    let profile = CatDevice.profile(CatDevice.port)
+    let updates = profile.updates
     let dir=CatDevice.root
     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
     defer {try? FileManager.default.removeItem(at:dir)}
     let a=Data("previous".utf8),b=Data("replacement".utf8)
     let old=CatDevice.hash(a),target=CatDevice.hash(b)
-    CatUpdates.prefs.set(old,forKey:"cat.current")
+    profile.prefs.set(old,forKey:"cat.current")
     try a.write(to:dir.appendingPathComponent("service.cjs"))
-    try b.write(to:CatUpdates.file(target))
-    CatUpdates.queue(target)
-    let trial=try await CatUpdates.prepare()
+    try b.write(to:await updates.file(target))
+    await updates.queue(target)
+    let trial=try await updates.prepare()
     precondition(trial==target)
-    let recovery=try await CatUpdates.prepare()
+    let recovery=try await updates.prepare()
     precondition(recovery==old)
-    CatUpdates.queue(target)
-    let success=try await CatUpdates.prepare()
-    CatUpdates.confirm(success)
-    precondition(CatUpdates.current==target && CatUpdates.prefs.string(forKey:"cat.previous")==old)
+    await updates.queue(target)
+    let success=try await updates.prepare()
+    await updates.confirm(success)
+    let installed = await updates.current
+    precondition(installed==target && profile.prefs.string(forKey:"cat.previous")==old)
     updateCheck.signal()
 }
 precondition(updateCheck.wait(timeout:.now()+10) == .success)
@@ -251,3 +254,25 @@ hostedSettings.url = URL(string: "https://other.example.org/config")!
 precondition(hostedSettings.managementURL == nil)
 precondition(local07.managementURL == nil)
 print("PASS: provider management with missing/disabled settings site and external scope checks")
+
+
+var duplicateProfile = manualFeed
+duplicateProfile.id = UUID()
+duplicateProfile.url = URL(string:"https://second.example.org/index.js")!
+let pair = try BoxCatalog.isolate([manualFeed, duplicateProfile])
+let firstProfile = pair[0].profile!
+let secondProfile = pair[1].profile!
+precondition(firstProfile.port != secondProfile.port && firstProfile.token != secondProfile.token)
+precondition(firstProfile.root != secondProfile.root && pair[0].managementURL != pair[1].managementURL)
+precondition(pair[0].sites[0].id != pair[1].sites[0].id)
+precondition(BoxHit.link(firstProfile.config.absoluteString, base: secondProfile.config) == nil)
+firstProfile.authorize()
+precondition(!secondProfile.allowed)
+secondProfile.authorize()
+secondProfile.prefs.set(false,forKey:"cat.auto")
+precondition(firstProfile.prefs.object(forKey:"cat.auto") == nil)
+let reloadedPair = try BoxCatalog.isolate(JSONDecoder().decode([BoxFeed].self, from: JSONEncoder().encode(pair)))
+precondition(reloadedPair[1].managementURL == pair[1].managementURL)
+secondProfile.revoke()
+precondition(!secondProfile.allowed && firstProfile.allowed)
+print("PASS: legacy source split, isolated permissions, home routes, preferences and restart")

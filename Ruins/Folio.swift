@@ -49,9 +49,6 @@ struct StationList:View {
         let rows=sites.filter{(!enabled || $0.enabled) && (group.isEmpty || group==kind($0)) && (term.isEmpty || ($0.name.replacingOccurrences(of:"|",with:"").localizedCaseInsensitiveContains(term) || $0.name.localizedCaseInsensitiveContains(term)))}
         List {
             SubscriptionEntry().listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            ForEach(box.feeds) { feed in
-                SourcePanelLink(feed: feed)
-            }
             Section {
                 Toggle("仅已启用",isOn:$enabled)
                 Picker("分类",selection:$group){
@@ -59,7 +56,7 @@ struct StationList:View {
                     ForEach(Array(Set(sites.map(kind))).sorted(),id:\.self){Text($0).tag($0)}
                 }
                 ForEach($box.feeds){$feed in
-                    NavigationLink("批量管理 · "+feed.name){SitePicker(feed:$feed)}
+                    NavigationLink("配置与站点 · "+feed.name){SitePicker(feed:$feed)}
                 }
             }
             Section("显示 \(rows.count) / \(sites.count) · 已启用 \(box.active.count)"){
@@ -87,7 +84,6 @@ struct SingleStation:View {
     @Environment(\.scenePhase) private var phase
     @State private var paused = false
     @State var term=""
-    @AppStorage("cat.node.consent") var token=""
     private var management:some View {
         ForEach($box.feeds){$feed in
             if feed.sites.contains(where:{$0.id==site.id}){
@@ -99,14 +95,14 @@ struct SingleStation:View {
             }
         }
     }
-    var live:BoxSite? {box.active.first{$0.api==site.api && $0.plugin==site.plugin && ($0.id==site.id || CatDevice.local(site.api))}}
+    var live:BoxSite? {box.active.first{$0.api==site.api && $0.plugin==site.plugin && $0.id==site.id}}
     var body:some View {
-        if let current = live, current.isPanel, token == CatDevice.bodyHash {
-            SourcePanel(url: CatDevice.config.deletingLastPathComponent().appendingPathComponent("website"))
+        if let current = live, current.isPanel, CatDevice.authorized(current.api) {
+            SourcePanel(url: URL(string: "/website", relativeTo: current.api)!.absoluteURL)
         } else {
         ScrollView {
             VStack(alignment:.leading,spacing:16){
-                if let current=live, !CatDevice.local(site.api) || token==CatDevice.bodyHash {
+                if let current=live, !CatDevice.local(site.api) || CatDevice.authorized(site.api) {
                     if !current.utility {
                         TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
                             .onSubmit{result.run(term,[current])}
@@ -121,13 +117,13 @@ struct SingleStation:View {
                         Button("下一页"){result.run(result.term,[current],append:true)}
                     }
                 } else if CatDevice.local(site.api) {
-                    Text(token==CatDevice.bodyHash ? "请在下方开启本站":"请在订阅管理中重新授权并更新。")
+                    Text(CatDevice.authorized(site.api) ? "请在下方开启本站":"请在订阅管理中重新授权并更新。")
                 }
                 management
             }.padding().frame(maxWidth:.infinity,alignment:.leading)
         }.background(Aurora(plum:true)).navigationTitle(site.name).navigationBarTitleDisplayMode(.inline)
-        .task(id: (live?.id ?? "") + token) {
-            guard let live, !CatDevice.local(live.api) || CatDevice.allowed else { result.stop(); return }
+        .task(id: live?.id) {
+            guard let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api) else { result.stop(); return }
             if result.results.isEmpty || !result.failures.isEmpty || result.results.first?.site.id != live.id {
                 result.run(term, [live])
             }
@@ -136,7 +132,7 @@ struct SingleStation:View {
             if state == .background { paused = true }
             if state == .active && paused {
                 paused = false
-                if let live, !CatDevice.local(live.api) || CatDevice.allowed,
+                if let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api),
                    result.results.isEmpty || !result.failures.isEmpty {
                     result.run(result.term, [live])
                 }
@@ -181,7 +177,6 @@ struct ShelfLine:Identifiable {
 struct OnlineRows:View {
     @EnvironmentObject var box:BoxCatalog
     @AppStorage("home.site") var choice=""
-    @AppStorage("cat.node.consent") var token=""
     @State var lines=[ShelfLine]()
     @State var loaded=Set<String>()
     @State var covers=[String:Image]()
@@ -199,10 +194,10 @@ struct OnlineRows:View {
     @State private var generation = UUID()
     @State private var suspended = false
     var eligible: [BoxSite] {
-        box.active.filter { !$0.utility && (!CatDevice.local($0.api) || token == CatDevice.bodyHash) }
+        box.active.filter { !$0.utility && (!CatDevice.local($0.api) || CatDevice.authorized($0.api)) }
     }
     var scope: [String] {
-        [choice, token] + eligible.map(\.id) + box.feeds.map { String($0.date.timeIntervalSince1970) }
+        [choice] + eligible.map(\.id) + box.feeds.map { String($0.date.timeIntervalSince1970) }
     }
 
     @MainActor func update() async {
@@ -515,7 +510,7 @@ private struct SourcePanel: View {
             request = nil
             error = ""
             do {
-                if CatDevice.local(url) && !CatDevice.allowed {
+                if CatDevice.local(url) && !CatDevice.authorized(url) {
                     throw Issue("请回到「站源订阅」，点该源的「更新」并授权本机运行。")
                 }
                 let next = try await CatDevice.request(url)

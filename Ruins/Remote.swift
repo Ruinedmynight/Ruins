@@ -62,7 +62,7 @@ struct Server:Identifiable,Codable {
     var base:URL
     var uid:String?
     var key:String { "server:"+id.uuidString }
-    var clientInfo:String { "MediaBrowser Client=\"Ruins\", Device=\"iOS\", DeviceId=\"\(id.uuidString)\", Version=\"1.0.4\"" }
+    var clientInfo:String { "MediaBrowser Client=\"Ruins\", Device=\"iOS\", DeviceId=\"\(id.uuidString)\", Version=\"1.1.0\"" }
     func trusted(_ u:URL)->Bool {
         guard kind != .smb,u.scheme==base.scheme,Catalog.web(u.absoluteString) != nil,u.user==nil,u.password==nil,u.host?.lowercased()==base.host?.lowercased(),(u.port ?? 443)==(base.port ?? 443) else {return false}
         let root=base.standardized.path

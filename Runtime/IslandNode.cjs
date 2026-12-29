@@ -1,6 +1,60 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http')
-const [directory,port,nonce]=process.argv.slice(2)
+const {Worker, isMainThread, workerData}=require('node:worker_threads')
+
+// NodeMobile can enter node_start only once. Each subscription gets its own
+// V8 isolate, module cache, environment, listener and storage.
+if(isMainThread && process.argv[2]==='--profiles'){
+  const inbox=process.argv[3], running=new Map()
+  function poll(){
+    for(const file of fs.readdirSync(inbox)){
+      if(!/^\d+\.json$/.test(file)) continue
+      const command=path.join(inbox,file)
+      let job
+      try {
+        job=JSON.parse(fs.readFileSync(command,'utf8'))
+        fs.unlinkSync(command)
+        const {directory,port,nonce}=job
+        if(file!==port+'.json'||!path.isAbsolute(directory)||!nonce) continue
+        const previous=running.get(port)
+        const state=path.join(directory,'state')
+        const report=value=>fs.writeFileSync(state,nonce+' '+value)
+        if(job.stop){
+          running.delete(port)
+          if(previous) previous.terminate().then(()=>report('stopped'))
+          else report('stopped')
+          continue
+        }
+        const start=()=>{
+          try {
+            const worker=new Worker(__filename,{workerData:job})
+            running.set(port,worker)
+            worker.on('error',err=>{
+              if(running.get(port)===worker)report('failed '+err.message.slice(0,120))
+            })
+            worker.on('exit',code=>{
+              if(running.get(port)!==worker)return
+              running.delete(port)
+              if(!fs.existsSync(state)||fs.readFileSync(state,'utf8').endsWith(' ready'))report('failed exit '+code)
+            })
+          } catch(e){report('failed '+e.message.slice(0,120))}
+        }
+        if(previous){running.delete(port);previous.terminate().then(start)}
+        else start()
+      } catch(e){console.error('Profile command:',e.message)}
+    }
+  }
+  poll()
+  setInterval(poll,250)
+  return
+}
+const [directory,port,nonce]=isMainThread?process.argv.slice(2):
+  [workerData.directory,String(workerData.port),workerData.nonce]
+if(!isMainThread){
+  const temp=path.join(directory,'tmp')
+  fs.mkdirSync(temp,{recursive:true})
+  Object.assign(process.env,{HOME:directory,TMPDIR:temp,TEMP:temp,TMP:temp})
+}
 if(!directory||!/^\d+$/.test(port)||!nonce)throw Error('Invalid runtime arguments')
 Object.assign(process.env,{CATVOD_DISABLE_AUTOSTART:'1',NODE_PATH:directory,HOST:'127.0.0.1',PORT:port,DEV_HTTP_PORT:port,NODE_ENV:'production'})
 process.cwd=()=>directory

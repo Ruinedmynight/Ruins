@@ -4,6 +4,11 @@ let server
 exports.start=()=>new Promise((done,reject)=>{
   server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','application/json')
+    if(req.url==='/website/api/profile'){
+      const fs=require('node:fs'), file=require('node:path').join(process.cwd(),'profile.txt')
+      if(req.method==='PUT')fs.writeFileSync(file,req.headers['x-test-value'])
+      return res.end(JSON.stringify({value:fs.existsSync(file)?fs.readFileSync(file,'utf8'):null}))
+    }
     if(req.url==='/website' || req.url==='/website/api/session') return res.end(JSON.stringify({ok:true,forwarded:!!req.headers['x-ruins-session']}))
     if(req.url==='/config')return res.end(JSON.stringify({video:{sites:[{key:'mock',api:'/spider/mock/3',type:3}]}}))
     if(req.url==='/spider/mock/3/search' && req.method==='POST')return res.end(JSON.stringify({list:[{vod_id:'demo',vod_name:'Island'}]}))

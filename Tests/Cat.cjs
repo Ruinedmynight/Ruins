@@ -8,7 +8,9 @@ const server=http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':file.length})
   res.end(file)
 }).listen(55813,'127.0.0.1')
-const child=cp.spawn(process.execPath,['--jitless','--no-experimental-fetch','/fixture/IslandNode.cjs',dir,port,nonce],{stdio:['ignore','ignore','pipe']})
+fs.mkdirSync('/tmp/inbox')
+fs.writeFileSync('/tmp/inbox/55812.json',JSON.stringify({directory:dir,port,nonce}))
+const child=cp.spawn(process.execPath,['--jitless','--no-experimental-fetch','/fixture/IslandNode.cjs','--profiles','/tmp/inbox'],{stdio:['ignore','ignore','pipe']})
 let errors=''
 child.stderr.on('data',b=>errors=(errors+b).slice(-2400))
 const pause=ms=>new Promise(r=>setTimeout(r,ms))

@@ -129,6 +129,7 @@ struct SiteHealth:View {
 }
 
 struct NodeVitals:View {
+    let profile: CatProfile
     struct Summary:Decodable {
         let version:String
         let seconds:Int
@@ -166,15 +167,17 @@ struct NodeVitals:View {
     @MainActor func refresh() async {
         checking=true;defer{checking=false}
         do {
-            let u=CatDevice.config.deletingLastPathComponent().appendingPathComponent("ruins/status")
+            let u=profile.config.deletingLastPathComponent().appendingPathComponent("ruins/status")
             let r=try await CatDevice.request(u)
-            summary=try JSONDecoder().decode(Summary.self,from:try await Tracks.fetch(r))
+            summary=try JSONDecoder().decode(Summary.self,from:try await CatDevice.read(r))
             error=""
         } catch {summary=nil;self.error=error.localizedDescription}
     }
 }
 
 struct SitePicker:View {
+    @EnvironmentObject var box: BoxCatalog
+    @State private var confirmingStop = false
     @Binding var feed:BoxFeed
     init(feed:Binding<BoxFeed>,initial:String=""){
         self._feed=feed
@@ -197,6 +200,19 @@ struct SitePicker:View {
     var body:some View {
         List {
             SourcePanelLink(feed: feed)
+            if let profile = feed.profile {
+                Section("本机运行") {
+                    if profile.allowed {
+                        NavigationLink("模块更新与自有片单") {
+                            CatDashboard(profile: profile, feedID: feed.id).defaultAppStorage(profile.prefs)
+                        }
+                        Button("停止此源并撤销授权", role: .destructive) { confirmingStop = true }
+                            .confirmationDialog("仅停止当前源，保留其配置。", isPresented: $confirmingStop) {
+                                Button("确认停止", role: .destructive) { profile.revoke(); box.objectWillChange.send() }
+                            }
+                    } else { Text("已停用。请在订阅列表点此源的更新按钮，重新授权。") }
+                }
+            }
             Section {
                 Picker("类型",selection:$genre) {
                     Text("全部类型").tag("")
