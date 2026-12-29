@@ -1,4 +1,6 @@
 // Body of a WebKit async function. This page has no persistent website data.
+const criteria = typeof payload.filters==='string' ? JSON.parse(payload.filters) : (payload.filters || {})
+const filtered = Object.keys(criteria).length>0
 const req = async (url, options={}) => {
   const type=options.headers?.['Content-Type']||options.headers?.['content-type']||'application/json'
   const input=options.body??options.data??''
@@ -93,7 +95,7 @@ async function localJar() {
   const {op,id,flag,wd,pg}=payload
   const method=methods.get(({search:'searchContent',detail:'detailContent',play:'playerContent',home:'homeVideoContent',classes:'homeContent',category:'categoryContent'})[op])
   if(!method)fail("此 JAR 缺少兼容的 "+op+" 方法")
-  const args=op==='classes'?[true]:op==='category'?[id,String(pg||1),false,{}]:op==='search'?[wd,false,pg]:op==='play'?[flag,id,[]]:op==='detail'?[method.desc.startsWith('(Ljava/util/List;')?[id]:id]:[]
+  const args=op==='classes'?[true]:op==='category'?[id,String(pg||1),filtered,criteria]:op==='search'?[wd,false,pg]:op==='play'?[flag,id,[]]:op==='detail'?[method.desc.startsWith('(Ljava/util/List;')?[id]:id]:[]
   const locals=method.flags&8?args:[null,...args], stack=[]
   p=method.offset
   let budget=2000000,steps=0
@@ -235,15 +237,22 @@ async function drpy(){
   if(op==='classes'){
     const ids=String(rule.class_url||'').split('&')
     const rows=String(rule.class_name||'').split('&').map((type_name,i)=>({type_name,type_id:ids[i]}))
-    return {class:rows.filter(row=>row.type_name&&row.type_id)}
+    let filters=rule.filter
+    if(typeof filters==='string'){try{filters=JSON.parse(filters)}catch{filters={}}}
+    return {class:rows.filter(row=>row.type_name&&row.type_id),filters}
   }
-  const categoryPath=String(rule.url||'').replaceAll('fyclass',encodeURIComponent(id||'')).replaceAll('fypage',pg||'1')
+  const renderFilters=template=>String(template||'').replace(/\{\{\s*fl\.([\w-]+)(?:\s+(?:or|\|\|)\s+["']([^"']*)["'])?\s*\}\}/g,(_,key,def)=>{
+    const raw=Object.prototype.hasOwnProperty.call(criteria,key)?criteria[key]:def||''
+    return encodeURIComponent(String(raw))
+  })
+  const categoryPath=renderFilters(String(rule.url||'').replaceAll('fyfilter',()=>String(rule.filter_url||'')))
+    .replaceAll('fyclass',encodeURIComponent(id||'')).replaceAll('fypage',pg||'1')
   const method={category:rule.一级,search:rule.搜索,home:rule.推荐,detail:rule.二级,play:rule.lazy}[op]
   if(typeof method==='function'&&op!=='play'){
     const query=String(rule.searchUrl||'').replaceAll('**',encodeURIComponent(wd||'')).replaceAll('fypage',pg||'1')
     const input=op==='category'&&categoryPath?url(categoryPath):op==='search'?url(query):op==='home'?url(rule.homeUrl||host):id
-    const scope={...rule,...helpers,HOST:host,input,MY_PAGE:Number(pg||1),KEY:wd,orId:id,MY_CATE:id}
-    const result=await method.call(scope,...(op==='category'?[id,scope.MY_PAGE,false,{}]:op==='search'?[wd,false,scope.MY_PAGE]:op==='detail'?[id]:[]))
+    const scope={...rule,...helpers,HOST:host,input,MY_PAGE:Number(pg||1),KEY:wd,orId:id,MY_CATE:id,MY_FL:criteria}
+    const result=await method.call(scope,...(op==='category'?[id,scope.MY_PAGE,filtered,criteria]:op==='search'?[wd,false,scope.MY_PAGE]:op==='detail'?[id]:[]))
     if(typeof result==='string')return JSON.parse(result)
     if(Array.isArray(result))return {list:result}
     return result?.vod_id?{list:[result]}:result
@@ -295,9 +304,9 @@ async function drpy(){
   if(!spec||spec==='*')spec=rule.一级
   if(typeof spec==='string'&&spec.startsWith('js:')){
     const Async=Object.getPrototypeOf(async function(){}).constructor
-    const run=new Async('input','html','KEY','MY_PAGE','MY_CATE','HOST','request','req','pdfa','pdfh','pd','rule',
+    const run=new Async('input','html','KEY','MY_PAGE','MY_CATE','MY_FL','HOST','request','req','pdfa','pdfh','pd','rule',
       'let VODS=[];function setResult(rows){VODS=rows};\n'+spec.slice(3)+'\n;return VODS')
-    const data=await run(page,raw,wd,Number(pg||1),id,host,request,req,pdfa,pdfh,pd,rule)
+    const data=await run(page,raw,wd,Number(pg||1),id,criteria,host,request,req,pdfa,pdfh,pd,rule)
     if(!Array.isArray(data))return data
     return {list:data.slice(0,200).map(row=>({...row,vod_name:row.vod_name||row.title,vod_id:row.vod_id||abs(row.url),vod_pic:row.vod_pic||abs(row.pic_url||row.img),vod_remarks:row.vod_remarks||row.desc}))}
   }
@@ -358,7 +367,7 @@ if(!fn){
   if(payload.op==='play' && /^https?:\/\//i.test(payload.id)) return JSON.stringify({url:payload.id,parse:0})
   throw Error('缺少接口 '+payload.op)
 }
-const args=payload.op==='category'?[payload.id,Number(payload.pg||1),false,{}]:payload.op==='search'?[payload.wd,false,Number(payload.pg)]:
+const args=payload.op==='category'?[payload.id,Number(payload.pg||1),filtered,criteria]:payload.op==='search'?[payload.wd,false,Number(payload.pg)]:
            payload.op==='detail'?[payload.id]:
            payload.op==='play'?[payload.flag,payload.id,[]]:[true]
 if(payload.op==='detail'&&fn===spider.detailContent)args[0]=[payload.id]

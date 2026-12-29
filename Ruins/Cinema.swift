@@ -5,6 +5,7 @@ final class PlaybackClock:ObservableObject {
     var value=0.0 {didSet{repeatSegment()}}
     var duration=0.0
     var jump:((Double)->Void)?
+    var pauseForSource: (() -> (() -> Void)?)?
     @Published var requestedStep = 0
     func episode(_ step:Int) { requestedStep = step }
     @Published var failed=false
@@ -54,6 +55,14 @@ struct Cinema: UIViewControllerRepresentable {
         vc.canStartPictureInPictureAutomaticallyFromInline = true
         let session = context.coordinator
         session.position=position
+        position.pauseForSource = { [weak session] in
+            guard let session, session.active, session.player.rate > 0 else { return nil }
+            session.player.pause()
+            return { [weak session] in
+                guard let session, session.active else { return }
+                session.player.play()
+            }
+        }
         position.jump={ [weak session] seconds in
             session?.player.seek(to:CMTime(seconds:seconds,preferredTimescale:600))
         }
@@ -192,19 +201,20 @@ final class Session {
         caption.text = captions ? film.subtitles.last { $0.start <= t-delay && t-delay < $0.end }?.text : nil
         lanes.forEach { $0.isHidden = true }
         guard chat, !film.comments.isEmpty, lanes.count == tracks else { return }
+        let commentTime = t - (film.commentDelay ?? 0)
         var low = 0, high = film.comments.count
         while low < high {
             let mid = (low + high) / 2
-            if film.comments[mid].start <= t { low = mid + 1 } else { high = mid }
+            if film.comments[mid].start <= commentTime { low = mid + 1 } else { high = mid }
         }
 
         for i in max(0,low-tracks)..<low {
             let cue = film.comments[i]
-            guard t < cue.end else { continue }
+            guard commentTime < cue.end else { continue }
             let label = lanes[i % tracks]
             label.isHidden = false
             if label.text != cue.text { label.text = cue.text; label.sizeToFit() }
-            let x = bounds.width - CGFloat((t-cue.start)/6) * (bounds.width + label.bounds.width)
+            let x = bounds.width - CGFloat((commentTime-cue.start)/6) * (bounds.width + label.bounds.width)
             label.frame.origin = CGPoint(x: x, y: CGFloat(62 + (i % tracks)*24))
         }
     }
@@ -231,7 +241,7 @@ struct Screening: View {
     @AppStorage("chat") var chat=true
     @State private var captions=true
     @State private var current:Film?
-    @State private var offset=0.0
+    @State private var timingFilm: Film?
     @State private var queue=false
     @State private var queueQuery=""
     @State private var locked=false
@@ -276,10 +286,30 @@ struct Screening: View {
         var value=current ?? start
         if let route {value.address=route.url.absoluteString;value.ext=route.url.pathExtension}
         if let resolved {value.address=resolved.absoluteString;value.ext=resolved.pathExtension}
-        if let row=db.films.first(where:{$0.id==value.id}) {value.comments=row.comments;value.subtitles=row.subtitles;value.muteAutoSub=row.muteAutoSub;value.muteAutoChat=row.muteAutoChat}
+        if let row=db.films.first(where:{$0.id==value.id}) {value.comments=row.comments;value.subtitles=row.subtitles;value.muteAutoSub=row.muteAutoSub;value.muteAutoChat=row.muteAutoChat
+            value.subtitleDelay = row.subtitleDelay
+            value.commentDelay = row.commentDelay
+        }
         return value
     }
-    var items:[Film] {db.queue(for:start)}
+    @State private var sourceOrigin: Film?
+    @State private var resumeAfterSearch: (() -> Void)?
+    var items:[Film] { db.queue(for:current ?? start) }
+    private func showSources() {
+        var snapshot = current ?? start
+        if clock.value.isFinite && clock.value > 0 { snapshot.position = clock.value }
+        resumeAfterSearch = clock.pauseForSource?()
+        sourceOrigin = snapshot
+    }
+    private func useSource(_ row: Film) {
+        guard sourceOrigin?.id == film.id else { sourceOrigin = nil; return }
+        resumeAfterSearch = nil
+        sourceOrigin = nil
+        switchTo(row,preferLine:false)
+    }
+    private var sourceButton: some View {
+        Button { showSources() } label: { Label("搜索其他片源",systemImage:"magnifyingglass") }
+    }
     @AppStorage("playerMode") var mode=0
     @AppStorage("player.frame") private var framing = "fit"
     private var frameMenu: some View {
@@ -306,7 +336,7 @@ struct Screening: View {
 
     private var sessionKey: String { film.id.uuidString + selectedAddress + String(revision) }
 
-    private func switchTo(_ item: Film, line: PlayLink? = nil, resume: Bool = false) {
+    private func switchTo(_ item: Film, line: PlayLink? = nil, resume: Bool = false, preferLine: Bool = true) {
         var next = item
         if resume {
             if clock.value.isFinite && clock.value > 0 { next.position = clock.value }
@@ -316,11 +346,10 @@ struct Screening: View {
             clock.clearLoop()
             clock.duration = 0
             clock.value = 0
-            offset = 0
             hiddenPrompt = false
         }
         current = next
-        if !resume, let previous = route, let matches = item.routes?.filter({ $0.name == previous.name }), matches.count == 1 {
+        if !resume, preferLine, let previous = route, let matches = item.routes?.filter({ $0.name == previous.name }), matches.count == 1 {
             route = matches.first
         } else { route = line }
         revision += 1
@@ -375,6 +404,7 @@ struct Screening: View {
 
     private var options: some View {
         Menu {
+            sourceButton
             frameMenu
             if pageLinks.count > 1 { qualityMenu }
             Picker("播放内核", selection: $mode) {
@@ -408,9 +438,7 @@ struct Screening: View {
             Menu("字幕与弹幕") {
                 Toggle("显示弹幕", isOn: $chat)
                 Toggle("显示外挂字幕", isOn: $captions)
-                Button("提前半秒") { offset -= 0.5 }
-                Button("延后半秒") { offset += 0.5 }
-                Button("重置延迟（\(offset, specifier: "%.1f") 秒）") { offset = 0 }
+                Button("分别调整字幕和弹幕时间") { timingFilm = film }
             }
         } label: { Label("更多", systemImage: stopAt == nil && !stopAfterEpisode ? "ellipsis.circle" : "moon.zzz") }
     }
@@ -418,6 +446,7 @@ struct Screening: View {
     @ViewBuilder private var lines: some View {
         if let choices = film.routes, choices.count > 1 {
             Menu {
+                sourceButton
                 ForEach(choices) { link in
                     Button { attempted.removeAll(); switchTo(current ?? start, line: link, resume: true) } label: {
                         Label(link.name, systemImage: link.id == selectedAddress ? "checkmark" : "play")
@@ -476,16 +505,16 @@ struct Screening: View {
         if activeAction != nil && resolved == nil {
             ResolvingCard(film: film, message: phase)
         } else if compatibility {
-            CompatibleScreen(film: film, headers: streamHeaders, speed: Float(speed), captions: captions, delay: offset, chat: chat) {
+            CompatibleScreen(film: film, headers: streamHeaders, speed: Float(speed), captions: captions, delay: film.subtitleDelay ?? 0, chat: chat) {
                 advance(id)
             }
         } else {
-            Cinema(film: film, speed: Float(speed), showChat: chat, library: db, captions: captions, delay: offset, ended: advance)
+            Cinema(film: film, speed: Float(speed), showChat: chat, library: db, captions: captions, delay: film.subtitleDelay ?? 0, ended: advance)
         }
     }
 
     private func advance(_ id: UUID) {
-        guard id == film.id else { return }
+        guard id == film.id, sourceOrigin == nil else { return }
         if stopAfterEpisode { dismiss(); return }
         if autoNext, let next = adjacent(1) { switchTo(next) }
     }
@@ -502,6 +531,7 @@ struct Screening: View {
                         lines
                         Button(compatibility ? "用系统播放" : "用 mpv 播放") { mode = compatibility ? 1 : 2 }
                     }.buttonStyle(.bordered)
+                    sourceButton.buttonStyle(.borderedProminent).tint(.orange)
                 }.padding().frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
             } else if clock.pointB == nil && !hiddenPrompt && (activeAction == nil || resolved != nil) {
                 EpisodePrompt(clock: clock, intro: introSeconds, outro: outroSeconds, auto: autoNext, next: stopAfterEpisode ? nil : adjacent(1),
@@ -631,6 +661,19 @@ struct Screening: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(immersive)
         .tint(.white)
+        .sheet(item:$sourceOrigin,onDismiss:{
+            resumeAfterSearch?()
+            resumeAfterSearch = nil
+        }) { origin in
+            NavigationStack {
+                MoreSources(origin:origin,play:useSource)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { sourceOrigin = nil } } }
+            }
+        }
+        .sheet(item:$timingFilm) { item in
+            TimingPanel(item:item)
+        }
         .sheet(isPresented: $tracksPanel) { TrackPanel(film: film) }
         .sheet(isPresented: $queue) { queueSheet }
         .task(id: sessionKey) { await resolveAction() }

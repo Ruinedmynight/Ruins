@@ -173,6 +173,7 @@ struct EpisodeChip:View {
 struct BoxDetail:View {
     let matches:[BoxHit]
     let play:(Film)->Void
+    var resumeFrom: Film? = nil
     @EnvironmentObject var db:Library
     @State private var source=0
     @State private var entry:BoxHit?
@@ -221,8 +222,10 @@ struct BoxDetail:View {
                         }}
                     }
                 }
-                NavigationLink {MoreSources(hit:matches[source],play:play)} label:{
-                    Label("在其他站源搜索此片",systemImage:"magnifyingglass").font(.subheadline.bold())
+                if resumeFrom == nil {
+                    NavigationLink {MoreSources(hit:matches[source],play:play)} label:{
+                        Label("在其他站源搜索此片",systemImage:"magnifyingglass").font(.subheadline.bold())
+                    }
                 }
                 if busy {
                     HStack {
@@ -238,6 +241,17 @@ struct BoxDetail:View {
                     let line=entry.lines[selected]
                     let rows=entry.films(line)
                     let history=EpisodeHistory(rows:rows,films:db.films)
+                    if let origin = resumeFrom, origin.position > 0 {
+                        if let i = entry.continuationIndex(from:origin,in:line) {
+                            Button { open(rows,i,transfer:true) } label: {
+                                Label("换源续播 · \(line.episodes[i].name) · \(origin.timeText)",systemImage:"arrow.triangle.swap")
+                                    .frame(maxWidth:.infinity)
+                            }.buttonStyle(.borderedProminent).controlSize(.large)
+                        } else {
+                            Text("未能确认同一部影片或同一集。请手动选集，将使用新来源自己的进度。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     HStack {
                         Button {open(rows,history.resume ?? 0)} label:{Label(history.resume.map{"继续 · "+line.episodes[$0].name} ?? "立即播放",systemImage:"play.fill").lineLimit(1).frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).tint(.teal)
                         Button {open(rows,nil)} label:{Label("入库",systemImage:"plus")}.buttonStyle(.bordered)
@@ -285,10 +299,13 @@ struct BoxDetail:View {
             if !Task.isCancelled && token == requestID {busy=false}
         }
     }
-    func open(_ rows:[Film],_ index:Int?) {
+    func open(_ rows:[Film],_ index:Int?,transfer:Bool = false) {
         do {
             try db.keep(rows)
-            if let i=index,let row=db.films.first(where:{$0.address==rows[i].address}) {play(row)}
+            if let i=index,var row=db.films.first(where:{$0.address==rows[i].address}) {
+                if transfer, let origin = resumeFrom { row.position = origin.position }
+                play(row)
+            }
             else {note="已加入媒体库"}
         } catch {note=error.localizedDescription}
     }

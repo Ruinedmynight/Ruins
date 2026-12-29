@@ -294,6 +294,13 @@ final class CompatiblePlayer:ObservableObject {
         touch.toggle={ [weak self] in self?.toggle() }
         timer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:true){[weak self] _ in self?.poll()}
     }
+    func pauseForSource() -> (() -> Void)? {
+        guard let handle, !flag("pause"), mpv_set_property_string(handle,"pause","yes") >= 0 else { return nil }
+        return { [weak self] in
+            guard let ctx = self?.handle else { return }
+            mpv_set_property_string(ctx,"pause","no")
+        }
+    }
     func toggle(){if let handle {mpv_set_property_string(handle,"pause",flag("pause") ? "no":"yes")}}
     func seek(_ t:Double) {
         guard let handle,total>0 else {return}
@@ -370,7 +377,7 @@ struct CompatibleScreen:View {
             else if let ready {
                 ZStack {
                     MPVView(engine:engine,url:ready,rate:speed)
-                    if chat && !film.comments.isEmpty {MovingChat(film:film,time:engine.seconds,running:engine.running,speed:speed)}
+                    if chat && !film.comments.isEmpty {MovingChat(film:film,time:engine.seconds - (film.commentDelay ?? 0),running:engine.running,speed:speed)}
                     VStack {
                         Spacer()
                         if captions,let cue=film.subtitles.last(where:{$0.start<=engine.seconds-delay && engine.seconds-delay<$0.end}) {
@@ -399,6 +406,7 @@ struct CompatibleScreen:View {
     }
     func clock(_ t:Double)->String {String(format:"%02d:%02d",Int(t)/60,Int(t)%60)}
     @MainActor func prepare() async {
+        position.pauseForSource = { [weak engine] in engine?.pauseForSource() }
         engine.headers=headers
         engine.resume=film.position
         engine.touch.episode = { [weak position] step in position?.episode(step) }

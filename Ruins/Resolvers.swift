@@ -54,8 +54,11 @@ extension BoxSite {
         return type==0 ? "XML":type==1 ? "JSON":"T4"
     }
     var trustKey:String { "trusted:"+id }
-    func rpc(_ op:String,wd:String="",pg:String="1",id:String="",flag:String="") async throws->Data {
+    func rpc(_ op:String,wd:String="",pg:String="1",id:String="",flag:String="",filters:[String:String]=[:]) async throws->Data {
         var fields=["op":op,"wd":wd,"pg":pg,"id":id,"flag":flag,"site":plugin ?? "","ext":ext ?? ""]
+        if op == "category" && !filters.isEmpty {
+            fields["filters"] = String(decoding:try JSONSerialization.data(withJSONObject:filters),as:UTF8.self)
+        }
         if plugin=="cat" {
             if CatDevice.local(api){await CatSessions.shared.initialize(api)}
             try Task.checkCancellation()
@@ -98,8 +101,15 @@ extension BoxSite {
                 }
                 return data
             }
-            if op=="classes" {return try await post("home")}
-            if op=="category" {return try await post("category",["tid":id,"filter":false,"extend":[String:String]()])}
+            if op=="classes" {
+                do { return try await post("home",["filter":true]) }
+                catch {
+                    try Task.checkCancellation()
+                    guard error.localizedDescription.contains("HTTP 400") else { throw error }
+                    return try await post("home")
+                }
+            }
+            if op=="category" {return try await post("category",["tid":id,"filter":!filters.isEmpty,"extend":filters])}
             if op=="home" {
                 for method in ["homeVod","home","homeVideo"] {
                     try Task.checkCancellation()

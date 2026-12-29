@@ -85,9 +85,40 @@ struct SingleStation:View {
     @State private var paused = false
     @State private var categories = [BoxSite.Category]()
     @State private var category: String?
+    @State private var criteria = [String:String]()
+    private func apply(_ site:BoxSite, _ values:[String:String]) {
+        criteria = values
+        term = ""
+        result.run("",[site],category:category,filters:values)
+    }
+    private func filters(_ site:BoxSite,_ facets:[BoxSite.Facet]) -> some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack {
+                if !criteria.isEmpty { Button("重置") { apply(site,[:]) } }
+                ForEach(facets) { facet in
+                    let selected = facet.options.first { $0.id == criteria[facet.id] }
+                    Menu {
+                        Picker(facet.name,selection:Binding<String>(get:{ criteria[facet.id] ?? "" },set:{ value in
+                            var updated = criteria
+                            updated[facet.id] = value.isEmpty ? nil : value
+                            apply(site,updated)
+                        })) {
+                            Text("不限").tag("")
+                            ForEach(facet.options) { option in Text(option.name).tag(option.id) }
+                        }
+                    } label: {
+                        Label(selected?.name ?? facet.name,systemImage:"chevron.down")
+                            .font(.subheadline).padding(.horizontal,10).padding(.vertical,7)
+                            .background((selected == nil ? Color.secondary : Color.orange).opacity(0.14),in:Capsule())
+                    }.tint(selected == nil ? Color.secondary : Color.orange)
+                }
+            }
+        }
+    }
     private func browse(_ site: BoxSite, _ id: String?) {
         term = ""
         category = id
+        criteria.removeAll()
         result.run("",[site],category:id)
     }
     private func categoryBar(_ site: BoxSite) -> some View {
@@ -125,19 +156,22 @@ struct SingleStation:View {
                     if !current.utility {
                         if current.supportsSearch {
                             TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
-                                .onSubmit{category = nil; result.run(term,[current])}
+                                .onSubmit{category = nil; criteria.removeAll(); result.run(term,[current])}
                         } else { Text("本站仅支持浏览").font(.footnote).foregroundStyle(.secondary) }
                         if !categories.isEmpty { categoryBar(current) }
+                        if let channel = categories.first(where:{ $0.id == category }), !channel.facets.isEmpty {
+                            filters(current,channel.facets)
+                        }
                     }
                     if result.running { HStack { ProgressView("正在读取…"); Spacer(); Button("取消") { result.stop() } } }
                     else if result.results.isEmpty || !result.failures.isEmpty {
                         Text(result.failures.first ?? "本站暂无首页内容，可尝试搜索。").foregroundStyle(.secondary)
                         if result.canRetry { Button("重试本页") { result.retry([current]) } }
-                        else { Button("重新加载") { result.run(result.term, [current], category:category) } }
+                        else { Button("重新加载") { result.run(result.term, [current], category:category,filters:criteria) } }
                     }
                     HitGrid(items:result.results,play:play)
                     if !result.running && result.hasNext && (!result.term.isEmpty || category != nil) {
-                        Button("下一页"){result.run(result.term,[current],append:true,category:category)}
+                        Button("下一页"){result.run(result.term,[current],append:true,category:category,filters:criteria)}
                     }
                 } else if CatDevice.local(site.api) {
                     Text(CatDevice.authorized(site.api) ? "请在下方开启本站":"请在订阅管理中重新授权并更新。")
@@ -148,7 +182,7 @@ struct SingleStation:View {
         .task(id: live?.id) {
             guard let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api) else { result.stop(); return }
             if result.results.isEmpty || !result.failures.isEmpty || result.results.first?.site.id != live.id {
-                result.run(term, [live], category:category)
+                result.run(term, [live], category:category,filters:criteria)
             }
             if categories.isEmpty, let rows = try? await live.categories(), !Task.isCancelled { categories = rows }
         }
@@ -158,7 +192,7 @@ struct SingleStation:View {
                 paused = false
                 if let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api),
                    result.results.isEmpty || !result.failures.isEmpty {
-                    result.run(result.term, [live],category:category)
+                    result.run(result.term, [live],category:category,filters:criteria)
                 }
             }
         }
@@ -467,39 +501,89 @@ struct Almanac:View {
 struct MoreSources:View {
     @EnvironmentObject var box:BoxCatalog
     @StateObject private var results=Aggregate()
-    let hit:BoxHit
     let play:(Film)->Void
+    private let origin: Film?
+    private let excluded: String?
     @State private var scope = ""
+    @State private var query: String
+    @State private var submitted: String
     @AppStorage("query.exact") private var exact = false
-    var choices:[BoxSite] { box.searchSites(scope).filter { $0.id != hit.site.id } }
-    var matches:[BoxHit] { results.results.filter { !exact || $0.title.localizedCaseInsensitiveCompare(hit.title) == .orderedSame } }
+
+    init(hit:BoxHit,play:@escaping(Film)->Void) {
+        self.play=play
+        origin=nil
+        excluded="box:"+hit.site.id
+        _query=State(initialValue:hit.title)
+        _submitted=State(initialValue:hit.title)
+    }
+    init(origin:Film,play:@escaping(Film)->Void) {
+        self.play=play
+        self.origin=origin
+        excluded=origin.source
+        _query=State(initialValue:origin.series ?? origin.title)
+        _submitted=State(initialValue:"")
+    }
+    var choices:[BoxSite] { box.searchSites(scope).filter { "box:" + $0.id != excluded } }
+    var matches:[BoxHit] { results.results.filter { !exact || $0.title.localizedCaseInsensitiveCompare(submitted) == .orderedSame } }
+    private func submit() {
+        let term = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        submitted = term
+        results.run(term,choices)
+    }
     var body:some View {
         List {
-            SearchScopePicker(scope:$scope,includeLibrary:false)
-            Toggle("精确匹配片名",isOn:$exact)
-            NavigationLink {StationList(play:play)} label:{Text("管理站源 · 另有 \(choices.count) 个已启用内容站")}
-            if results.running {
-                HStack {
-                    ProgressView(value:Double(results.progress),total:Double(max(1,results.count)))
-                    Button("停止") { results.stop() }
+            if let origin {
+                Section("正在播放") {
+                    Text(origin.series ?? origin.title).font(.headline)
+                    Text((origin.episode == nil ? "" : origin.label + " · ") + (origin.position > 0 ? origin.timeText : "00:00"))
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
-            } else if matches.isEmpty {Text(choices.isEmpty ? "当前范围没有其他可搜索站点":"当前页未找到匹配的影片。")}
-            ForEach(matches){item in
-                NavigationLink {BoxDetail(matches:[item],play:play)} label:{
+            }
+            Section {
+                SearchScopePicker(scope:$scope,includeLibrary:false)
+                Toggle("精确匹配片名",isOn:$exact)
+                HStack {
+                    TextField("输入片名",text:$query).submitLabel(.search).onSubmit { submit() }
+                    Button("搜索") { submit() }.buttonStyle(.borderless)
+                        .disabled(query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || choices.isEmpty)
+                }
+            } footer: {
+                Text("搜索会把片名发送至所选范围内的 \(choices.count) 个其他站点。")
+            }
+            if origin == nil { NavigationLink { StationList(play:play) } label: { Text("管理站源") } }
+            if choices.isEmpty { Text("当前范围没有其他可搜索站点。") }
+            else if !submitted.isEmpty {
+                if results.running {
                     HStack {
-                        ArtTile(url:item.poster).frame(width:54,height:78).clipShape(RoundedRectangle(cornerRadius:8))
-                        VStack(alignment:.leading,spacing:6){
-                            Text(item.title)
-                            Text(item.site.name+" · "+item.year+" "+item.note).font(.caption).foregroundStyle(.secondary)
+                        ProgressView(value:Double(results.progress),total:Double(max(1,results.count)))
+                        Button("停止") { results.stop() }
+                    }
+                } else if matches.isEmpty { Text("当前页未找到匹配的影片。") }
+                ForEach(matches){item in
+                    NavigationLink {BoxDetail(matches:[item],play:play,resumeFrom:origin)} label:{
+                        HStack {
+                            ArtTile(url:item.poster).frame(width:54,height:78).clipShape(RoundedRectangle(cornerRadius:8))
+                            VStack(alignment:.leading,spacing:6){
+                                Text(item.title)
+                                Text(item.site.name+" · "+item.year+" "+item.note).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
+                if !results.running && results.hasNext { Button("加载更多") { results.run(submitted,choices,append:true) } }
+                if results.canRetry { Button("仅重试失败站点") { results.retry(choices) } }
+                ForEach(results.failures.indices,id:\.self){Text(results.failures[$0]).font(.caption).foregroundStyle(.secondary)}
             }
-            if !results.running && results.hasNext { Button("加载更多") { results.run(hit.title,choices,append:true) } }
-            if results.canRetry { Button("仅重试失败站点") { results.retry(choices) } }
-            ForEach(results.failures.indices,id:\.self){Text(results.failures[$0]).font(.caption).foregroundStyle(.secondary)}
-        }.scrollContentBackground(.hidden).background(Aurora()).navigationTitle(hit.title)
-        .task(id:choices.map(\.id)){results.run(hit.title,choices)}
+        }.scrollContentBackground(.hidden).background(Aurora()).navigationTitle("换源")
+        .onAppear { if !submitted.isEmpty && results.term.isEmpty { submit() } }
+        .onChange(of:choices.map(\.id)) { _ in
+            results.stop()
+            if origin == nil { submit() } else { submitted = "" }
+        }
+        .onChange(of:query) { newValue in
+            if newValue.trimmingCharacters(in:.whitespacesAndNewlines) != submitted { results.stop(); submitted = "" }
+        }
         .onDisappear {results.stop()}
     }
 }

@@ -29,6 +29,24 @@ async function test(){
     assert.equal((await call('home',{},mixed)).list[0].vod_id,2)
     assert.equal((await call('play',{},mixed)).url[1],base+'/a.mp4')
     console.log("PASS: aliases, async CommonJS factories, nested init, separate category and home APIs, JSON quality arrays")
+    const filterArgs={id:'film',pg:'3',filters:JSON.stringify({area:'中国 + 1',year:'2026'})}
+    const categorySource='module.exports={category(t,p,filtered,extend){return {t,p,filtered,extend}}}'
+    assert.deepEqual(await call('category',filterArgs,categorySource),{t:'film',p:3,filtered:true,extend:{area:'中国 + 1',year:'2026'}})
+    assert.deepEqual(await call('category',{id:'tv'},categorySource),{t:'tv',p:1,filtered:false,extend:{}})
+    const filteredRule="var rule={host:'https://example.org',class_name:'电影',class_url:'film',filter:{film:[{key:'year',name:'年份',value:[{v:'2026',n:'2026'}]}]},url:'/fyclass/fypage?fyfilter',filter_url:'area={{fl.area}}&y={{fl.year or \"all\"}}',一级:'json:list;name;cover;tag;link'}"
+    const requestPaths=[]
+    const ruleWindow={webkit:{messageHandlers:{ruinsFetch:{postMessage:async({url})=>{
+      requestPaths.push(url)
+      return {content:'{"list":[]}'}
+    }}}}}
+    const ruleCall=async(op,args={})=>JSON.parse(await run(filteredRule,{mode:'drpy',op,base,...args},ruleWindow))
+    assert.equal((await ruleCall('classes')).filters.film[0].key,'year')
+    await ruleCall('category',filterArgs)
+    await ruleCall('category',{id:'film',pg:'1'})
+    assert.deepEqual(requestPaths,[base+'/film/3?area='+encodeURIComponent('中国 + 1')+'&y=2026',base+'/film/1?area=&y=all'])
+    const customRule="var rule={host:'https://example.org',一级(id,pg,filter,ext){return [{vod_id:ext.year,vod_name:this.MY_FL.area}]}}"
+    assert.deepEqual((await call('category',{mode:'drpy',base,...filterArgs},customRule)).list[0],{vod_id:'2026',vod_name:'中国 + 1'})
+    console.log('PASS: JS and drpy category filters, pagination, URL escaping and reset')
     const parse=new Function("document","location", "return "+fs.readFileSync("Runtime/Page.js","utf8").trim())
     const doc={baseURI:base+"/watch.html",querySelectorAll(sel){
         if(sel.startsWith("video"))return [{getAttribute:k=>k==="src"?"/video.mp4":null}]

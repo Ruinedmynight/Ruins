@@ -31,6 +31,8 @@ struct Film: Identifiable, Codable {
     var ext:String?
     var externalPoster:Bool?
     var externalSummary:Bool?
+    var subtitleDelay: Double?
+    var commentDelay: Double?
     var url: URL? {
         if let remote {return remote}
         if !local,let u=URL(string:address),CatDevice.local(u),u.path.hasPrefix("/spider/"),u.pathComponents.contains("proxy") {return u}

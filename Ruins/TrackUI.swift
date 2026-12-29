@@ -36,6 +36,58 @@ struct TrackPreferences:View {
     }
 }
 
+struct TimingPanel: View {
+    @EnvironmentObject private var db: Library
+    @Environment(\.dismiss) private var dismiss
+    let item: Film
+    @State private var subtitle: Double
+    @State private var comment: Double
+    init(item:Film) {
+        self.item = item
+        _subtitle = State(initialValue:item.subtitleDelay ?? 0)
+        _comment = State(initialValue:item.commentDelay ?? 0)
+    }
+    private func adjustment(_ name:String, _ value:Binding<Double>) -> some View {
+        Section {
+            HStack {
+                Text(name).font(.headline)
+                Spacer()
+                Text(String(format:"%+.1f 秒",value.wrappedValue)).monospacedDigit()
+            }
+            HStack {
+                ForEach([-1.0,-0.1,0.1,1.0],id:\.self) { delta in
+                    Button(String(format:"%+.1f",delta)) {
+                        let next = ((value.wrappedValue + delta)*10).rounded()/10
+                        value.wrappedValue = min(120,max(-120,next))
+                    }.frame(maxWidth:.infinity)
+                }
+                Button("重置") { value.wrappedValue = 0 }
+            }.buttonStyle(.borderless)
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                adjustment("外挂字幕",$subtitle)
+                adjustment("弹幕",$comment)
+                Text("负值提前，正值延后。保存后仅对当前影片或本集生效。").font(.footnote).foregroundStyle(.secondary)
+            }.navigationTitle("时间校准").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("保存") {
+                            db.change(item.id) { row in
+                                row.subtitleDelay = subtitle
+                                row.commentDelay = comment
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+        }.presentationDetents([.medium,.large])
+    }
+}
+
 struct TrackPanel:View {
     @EnvironmentObject var db:Library
     @Environment(\.dismiss) var dismiss

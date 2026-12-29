@@ -87,6 +87,27 @@ precondition(seasonRows[0].episode == 2 && seasonRows[1].episode == 2)
 precondition(seasonRows[0].routes?.count == 2 && seasonRows[0].routes?.last?.url.lastPathComponent == "b2.mp4")
 precondition(seasonRows[1].routes?.last?.url.lastPathComponent == "b202.mp4")
 precondition(EpisodeNumber.parse("第123集")?.episode == 123 && EpisodeNumber.parse("4K") == nil)
+var episodeForSwap = seasonRows[1]
+episodeForSwap.position = 86
+episodeForSwap.subtitleDelay = -0.3
+episodeForSwap.commentDelay = 1.2
+let restoredEpisode = try JSONDecoder().decode(Film.self,from:JSONEncoder().encode(episodeForSwap))
+precondition(restoredEpisode.subtitleDelay == -0.3 && restoredEpisode.commentDelay == 1.2)
+precondition(show.continuationIndex(from:restoredEpisode,in:show.lines[1]) == 0)
+episodeForSwap.season = 1
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[1]) == nil)
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[2]) == nil)
+episodeForSwap.title = "第1季第2集"
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[1]) == 1)
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[2]) == nil)
+episodeForSwap.title = "预告"
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[1]) == nil)
+episodeForSwap.title = "第1季第2集"
+episodeForSwap.series = "Another"
+precondition(show.continuationIndex(from:episodeForSwap,in:show.lines[1]) == nil)
+let facets = BoxSite.Facet.parse([["key":"year","name":"年份","value":[["n":"2025","v":"2025"],["n":"2025","v":"2025"],["n":"全部","v":"all"]]]] as [[String:Any]])
+precondition(facets.count == 1 && facets[0].options.map(\.id) == ["2025"])
+print("PASS: unambiguous episode continuation, per-film timing and filter choices")
 let choices = BoxSite.playbackChoices(Data(#"{"data":{"url":["蓝光","/video.mp4",{"quality":"HD","src":"./low.mp4"},"/video.mp4","file:///tmp/unsupported"]}}"#.utf8),base:base)
 precondition(choices.map { $0.name } == ["蓝光","HD"] && choices[1].url.path == "/dav/low.mp4")
 let barePlayback = try BoxSite.playback(Data("https://example.org/direct.mp4".utf8),base:base)

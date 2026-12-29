@@ -44,9 +44,44 @@ struct BoxSite:Identifiable,Codable,Hashable {
         if name.contains("直播") || name.contains("影视") {return 1}
         return name.contains("4K") ? 3:2
     }
+    struct Facet: Identifiable {
+        struct Choice: Identifiable {
+            let id:String
+            let name:String
+        }
+        let id:String
+        let name:String
+        let options:[Choice]
+
+        static func parse(_ input:Any?) -> [Facet] {
+            let rows = input as? [Any] ?? []
+            var keys = Set<String>()
+            return rows.prefix(20).compactMap { raw in
+                guard let row = raw as? [String:Any] else { return nil }
+                let key = BoxHit.str(row["key"] ?? row["id"])
+                let label = BoxHit.str(row["name"] ?? row["title"])
+                guard !key.isEmpty, key.count <= 64, !keys.contains(key),
+                      let values = (row["value"] ?? row["values"] ?? row["options"]) as? [Any] else { return nil }
+                var seen = Set<String>()
+                var options = [Choice]()
+                for entry in values.prefix(200) {
+                    let item = entry as? [String:Any]
+                    let value = BoxHit.str(item?["v"] ?? item?["value"] ?? item?["id"] ?? entry)
+                    let title = BoxHit.str(item?["n"] ?? item?["name"] ?? item?["label"] ?? entry)
+                    guard !value.isEmpty, value.count <= 256, !["全部","不限"].contains(title),
+                          seen.insert(value).inserted else { continue }
+                    options.append(Choice(id:value,name:title.isEmpty ? value : title))
+                }
+                guard !options.isEmpty else { return nil }
+                keys.insert(key)
+                return Facet(id:key,name:label.isEmpty ? key : label,options:options)
+            }
+        }
+    }
     struct Category: Identifiable {
         let id: String
         let name: String
+        var facets: [Facet] = []
     }
     func categories() async throws -> [Category] {
         guard !utility, engine != "JAR" else { return [] }
@@ -65,6 +100,11 @@ struct BoxSite:Identifiable,Codable,Hashable {
         let object = try JSONSerialization.jsonObject(with:data,options:[.json5Allowed])
         let root = object as? [String:Any]
         let nested = root?["data"] as? [String:Any]
+        let rawFilters = root?["filters"] ?? nested?["filters"]
+        var filters = rawFilters as? [String:Any]
+        if let text = rawFilters as? String, text.utf8.count <= 512_000 {
+            filters = try? JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any]
+        }
         let value: Any = root?["class"] ?? nested?["class"] ?? root?["categories"] ?? object
         guard let rows = value as? [[String:Any]] else { return [] }
         var seen = Set<String>()
@@ -72,15 +112,27 @@ struct BoxSite:Identifiable,Codable,Hashable {
             let id = BoxHit.str(row["type_id"] ?? row["id"])
             let title = BoxHit.str(row["type_name"] ?? row["name"])
             guard !id.isEmpty, !title.isEmpty, seen.insert(id).inserted else { return nil }
-            return Category(id:id,name:title)
+            let criteria = row["filters"] ?? filters?[id]
+            let parsed = Facet.parse(criteria)
+            let allowed = ["area","year","lang","class","by","letter","sort"]
+            let available = (plugin == nil && type != 4) || plugin == "cms" ? parsed.filter { allowed.contains($0.id) } : parsed
+            return Category(id:id,name:title,facets:available)
         }
     }
-    func category(_ id:String, page:Int) async throws -> [BoxHit] {
+    func category(_ id:String, page:Int, filters:[String:String] = [:]) async throws -> [BoxHit] {
         if plugin == nil || plugin == "cms" {
             let xml = type == 0 || (plugin == "cms" && api.path.lowercased().contains("xml"))
-            return try await fetch(["ac":xml ? "videolist":"detail","t":id,"pg":String(page)])
+            var params = ["ac":xml ? "videolist":"detail","t":id,"pg":String(page)]
+            if type == 4 && !filters.isEmpty {
+                params["ext"] = try JSONSerialization.data(withJSONObject:filters,options:[.sortedKeys]).base64EncodedString()
+            } else {
+                for key in ["area","year","lang","class","by","letter","sort"] {
+                    if let selected = filters[key] { params[key] = selected }
+                }
+            }
+            return try await fetch(params)
         }
-        let data = try await rpc("category",pg:String(page),id:id)
+        let data = try await rpc("category",pg:String(page),id:id,filters:filters)
         return try BoxHit.decode(data,site:self)
     }
     func browse() async throws->[BoxHit] {
@@ -408,6 +460,22 @@ struct BoxHit:Identifiable {
             let summary=str(row["vod_content"]).replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression)
             return BoxHit(site:site,key:key,title:title,poster:link(str(row["vod_pic"] ?? row["pic"] ?? row["poster"]),base:site.api),note:str(row["vod_remarks"]),year:str(row["vod_year"]),info:summary,lines:lines,score:str(row["vod_score"] ?? row["rating"]))
         }
+    }
+    func continuationIndex(from current:Film, in line:BoxLine) -> Int? {
+        let original = current.series ?? current.title
+        guard original.trimmingCharacters(in:.whitespacesAndNewlines).localizedCaseInsensitiveCompare(title) == .orderedSame,
+              current.position.isFinite, current.position > 0 else { return nil }
+        if let previousYear = current.year, let nextYear = Int(year), previousYear != nextYear { return nil }
+        if let episode = current.episode {
+            let target = EpisodeNumber(season:current.season ?? 1,episode:episode)
+            // For TVBox, unnumbered labels get a display index only. It is unsafe to match that index across sites.
+            if current.source?.hasPrefix("box:") == true, EpisodeNumber.parse(current.title) != target { return nil }
+            let indices = line.episodes.indices.filter { EpisodeNumber.parse(line.episodes[$0].name) == target }
+            return indices.count == 1 ? indices.first : nil
+        }
+        guard current.series == nil, line.episodes.count == 1,
+              EpisodeNumber.parse(line.episodes[0].name) == nil else { return nil }
+        return 0
     }
     private static func routeKey(_ text:String) -> String {
         if let n = EpisodeNumber.parse(text) { return "number:\(n.season):\(n.episode)" }

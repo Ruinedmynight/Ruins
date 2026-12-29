@@ -9,6 +9,7 @@ import SwiftUI
     private(set) var term = ""
     private(set) var count = 0
     private var categoryID: String?
+    private var criteria = [String:String]()
     private var pages = [String:Int]()
     private var errors = [String:String]()
     private var worker: Task<Void, Never>?
@@ -30,12 +31,12 @@ import SwiftUI
     }
 
     func retry(_ sites:[BoxSite]) {
-        run(term,sites,append:true,category:categoryID,retryOnly:true)
+        run(term,sites,append:true,category:categoryID,filters:criteria,retryOnly:true)
     }
 
-    func run(_ query: String, _ sites: [BoxSite], append: Bool = false, category: String? = nil, retryOnly:Bool = false) {
+    func run(_ query: String, _ sites: [BoxSite], append: Bool = false, category: String? = nil, filters:[String:String] = [:], retryOnly:Bool = false) {
         stop()
-        let same = query == term && categoryID == category
+        let same = query == term && categoryID == category && filters == criteria
         let continuing = append && same
         var replacing = !continuing && same && sites.count == 1 && !results.isEmpty && results.allSatisfy { $0.site.id == sites.first?.id }
         let eligible = sites.filter { query.isEmpty || $0.supportsSearch }
@@ -49,6 +50,7 @@ import SwiftUI
             .sorted { $0.priority < $1.priority }
         let requested = pages
         categoryID = category
+        criteria = filters
         term = query
         count = targets.count
         progress = 0
@@ -64,7 +66,7 @@ import SwiftUI
                         do {
                             try Task.checkCancellation()
                             let rows: [BoxHit]
-                            if let category { rows = try await site.category(category,page:next) }
+                            if let category { rows = try await site.category(category,page:next,filters:filters) }
                             else if query.isEmpty && next == 1 { rows = try await site.browse() }
                             else { rows = try await site.search(query,page:next) }
                             return Batch(id:site.id,items:rows)
