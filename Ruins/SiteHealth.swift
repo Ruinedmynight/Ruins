@@ -87,7 +87,7 @@ struct SiteHealth:View {
     @StateObject private var run=HealthRun()
     @State private var query=""
     @State private var filter=0
-    var sites:[BoxSite]{box.active.filter{$0.plugin=="cat" && !$0.utility}}
+    var sites:[BoxSite]{box.active.filter{$0.plugin=="cat" && $0.supportsSearch}}
     var visible:[SiteCheck] {run.rows.filter{filter==0 || (filter==1 ? $0.resolved:!$0.resolved)}}
     var body:some View {
         List {

@@ -318,13 +318,20 @@ if(payload.mode==='drpy')return JSON.stringify(await drpy())
 
 let client
 function __jsEvalReturn(value) {client=value;return value}
-let code = source.replace(/^\s*export\s*\{([\w,\s]+)\}\s*;?\s*$/gm,'module.exports={$1};')
+let code = source.replace(/^\s*export\s*\{([\w$,\s]+)\}\s*;?\s*$/gm,(_,names)=>{
+    const entries=names.split(',').map(x=>x.trim()).filter(Boolean).map(item=>{
+      const match=/^([a-zA-Z_$][\w$]*)(?:\s+as\s+([a-zA-Z_$][\w$]*))?$/.exec(item)
+      if(!match)throw Error('不支持的导出名称 '+item)
+      return (match[2]||match[1])+':'+match[1]
+    })
+    return 'Object.assign(module.exports,{'+entries.join(',')+'});'
+  })
     .replace(/^\s*export\s+(?=(const|let|var)\s+)/gm,'')
     .replace(/^\s*export\s+default\s+/m,'client = ')
     .replace(/^\s*export\s+(?=(async\s+)?function\s+)/gm,'')
 const run = new Function('req','request','__jsEvalReturn','payload','pdfa','pdfh','pd','urljoin',
   '"use strict"; let client; const module={exports:{}};const exports=module.exports;\n'+code+
-  '\n;return client || (Object.keys(module.exports).length?module.exports:{'+
+  '\n;return client || (typeof module.exports=="function"||Object.keys(module.exports).length?module.exports:{'+
   'init:typeof init=="function"?init:null,home:typeof home=="function"?home:null,homeVod:typeof homeVod=="function"?homeVod:null,'+
   'category:typeof category=="function"?category:null,homeContent:typeof homeContent=="function"?homeContent:null,categoryContent:typeof categoryContent=="function"?categoryContent:null,'+
   'homeVideoContent:typeof homeVideoContent=="function"?homeVideoContent:null,searchContent:typeof searchContent=="function"?searchContent:null,detailContent:typeof detailContent=="function"?detailContent:null,playerContent:typeof playerContent=="function"?playerContent:null,'+
@@ -332,15 +339,21 @@ const run = new Function('req','request','__jsEvalReturn','payload','pdfa','pdfh
 const obj=run(req,request,__jsEvalReturn,payload,pdfa,pdfh,pd,(base,path)=>resolveURL(path,base))
 let spider=await ((client||obj).default||client||obj)
 if(typeof spider==='function')spider=/^class\s/.test(String(spider))?new spider():await spider()
-if(spider.init) {
-  let ext=payload.ext
-  if(typeof ext==='string'&&/^[\[{]/.test(ext.trim())){try{ext=JSON.parse(ext)}catch{}}
-  await spider.init(ext)
+if(!spider)throw Error('脚本未返回站点接口')
+let ext=payload.ext
+if(typeof ext==='string'&&/^[\[{]/.test(ext.trim())){try{ext=JSON.parse(ext)}catch{}}
+if(typeof spider.init==='function')await spider.init(ext)
+if(typeof spider.__jsEvalReturn==='function'){
+  const wrapper=spider
+  const returned=await wrapper.__jsEvalReturn()
+  spider=returned?.default||returned
+  if(spider!==wrapper&&typeof spider?.init==='function')await spider.init(ext)
 }
-if(typeof spider.__jsEvalReturn==='function')spider=await spider.__jsEvalReturn()
-spider=spider.default||spider
+if(!spider)throw Error('站点初始化没有返回接口')
 const alias={classes:'home',category:'categoryContent',home:'homeVideoContent',search:'searchContent',play:'playerContent',detail:'detailContent'}[payload.op]
-const fn=(payload.op==='home' ? spider.homeVod||spider.homeVideo||spider.home : spider[payload.op])||spider[alias]||spider[{classes:'homeContent',home:'homeContent',search:'searchVod',detail:'detailVod',play:'player'}[payload.op]]
+const candidates=payload.op==='home'?['homeVod','homeVideo','homeVideoContent','home','homeContent']:
+  [payload.op,alias,{classes:'homeContent',search:'searchVod',detail:'detailVod',play:'player'}[payload.op]]
+const fn=candidates.filter(Boolean).map(k=>spider[k]).find(f=>typeof f==='function')
 if(!fn){
   if(payload.op==='play' && /^https?:\/\//i.test(payload.id)) return JSON.stringify({url:payload.id,parse:0})
   throw Error('缺少接口 '+payload.op)
@@ -350,6 +363,9 @@ const args=payload.op==='category'?[payload.id,Number(payload.pg||1),false,{}]:p
            payload.op==='play'?[payload.flag,payload.id,[]]:[true]
 if(payload.op==='detail'&&fn===spider.detailContent)args[0]=[payload.id]
 let value=await fn.apply(spider,args)
+if(typeof value==='string'&&/^[\[{]/.test(value.trim())) {
+  try {value=JSON.parse(value)} catch {}
+}
 if(payload.op==='play'&&typeof value==='string'&&/^https?:/.test(value))value={url:value,parse:0}
 if(Array.isArray(value))value=payload.op==='play'?{url:value}:payload.op==='classes'?{class:value}:{list:value}
 if(value?.vod_id&&!value.list)value={list:[value]}

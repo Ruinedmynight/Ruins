@@ -123,14 +123,17 @@ struct SingleStation:View {
             VStack(alignment:.leading,spacing:16){
                 if let current=live, !CatDevice.local(site.api) || CatDevice.authorized(site.api) {
                     if !current.utility {
-                        TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
-                            .onSubmit{category = nil; result.run(term,[current])}
+                        if current.supportsSearch {
+                            TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
+                                .onSubmit{category = nil; result.run(term,[current])}
+                        } else { Text("本站仅支持浏览").font(.footnote).foregroundStyle(.secondary) }
                         if !categories.isEmpty { categoryBar(current) }
                     }
                     if result.running { HStack { ProgressView("正在读取…"); Spacer(); Button("取消") { result.stop() } } }
                     else if result.results.isEmpty || !result.failures.isEmpty {
                         Text(result.failures.first ?? "本站暂无首页内容，可尝试搜索。").foregroundStyle(.secondary)
-                        Button("重新加载") { result.run(result.term, [current], category:category) }
+                        if result.canRetry { Button("重试本页") { result.retry([current]) } }
+                        else { Button("重新加载") { result.run(result.term, [current], category:category) } }
                     }
                     HitGrid(items:result.results,play:play)
                     if !result.running && result.hasNext && (!result.term.isEmpty || category != nil) {
@@ -466,13 +469,22 @@ struct MoreSources:View {
     @StateObject private var results=Aggregate()
     let hit:BoxHit
     let play:(Film)->Void
-    var choices:[BoxSite] {box.active.filter{!$0.utility && $0.id != hit.site.id}}
+    @State private var scope = ""
+    @AppStorage("query.exact") private var exact = false
+    var choices:[BoxSite] { box.searchSites(scope).filter { $0.id != hit.site.id } }
+    var matches:[BoxHit] { results.results.filter { !exact || $0.title.localizedCaseInsensitiveCompare(hit.title) == .orderedSame } }
     var body:some View {
         List {
+            SearchScopePicker(scope:$scope,includeLibrary:false)
+            Toggle("精确匹配片名",isOn:$exact)
             NavigationLink {StationList(play:play)} label:{Text("管理站源 · 另有 \(choices.count) 个已启用内容站")}
-            if results.running {ProgressView(value:Double(results.progress),total:Double(max(1,results.count)))}
-            else if results.results.isEmpty {Text(choices.isEmpty ? "请先启用其他内容站":"其他站点未找到匹配的影片。")}
-            ForEach(results.results){item in
+            if results.running {
+                HStack {
+                    ProgressView(value:Double(results.progress),total:Double(max(1,results.count)))
+                    Button("停止") { results.stop() }
+                }
+            } else if matches.isEmpty {Text(choices.isEmpty ? "当前范围没有其他可搜索站点":"当前页未找到匹配的影片。")}
+            ForEach(matches){item in
                 NavigationLink {BoxDetail(matches:[item],play:play)} label:{
                     HStack {
                         ArtTile(url:item.poster).frame(width:54,height:78).clipShape(RoundedRectangle(cornerRadius:8))
@@ -483,7 +495,9 @@ struct MoreSources:View {
                     }
                 }
             }
-            ForEach(results.failures,id:\.self){Text($0).font(.caption).foregroundStyle(.secondary)}
+            if !results.running && results.hasNext { Button("加载更多") { results.run(hit.title,choices,append:true) } }
+            if results.canRetry { Button("仅重试失败站点") { results.retry(choices) } }
+            ForEach(results.failures.indices,id:\.self){Text(results.failures[$0]).font(.caption).foregroundStyle(.secondary)}
         }.scrollContentBackground(.hidden).background(Aurora()).navigationTitle(hit.title)
         .task(id:choices.map(\.id)){results.run(hit.title,choices)}
         .onDisappear {results.stop()}

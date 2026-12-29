@@ -9,11 +9,14 @@ import SwiftUI
     private(set) var term = ""
     private(set) var count = 0
     private var categoryID: String?
-    private var page = 0
+    private var pages = [String:Int]()
+    private var errors = [String:String]()
     private var worker: Task<Void, Never>?
     private var seen = Set<String>()
+    var canRetry: Bool { !running && !errors.isEmpty }
 
     struct Batch {
+        let id: String
         var items = [BoxHit]()
         var problem: String?
     }
@@ -22,62 +25,100 @@ import SwiftUI
         worker?.cancel()
         worker = nil
         running = false
+        failures = errors.values.sorted()
+        hasNext = pages.keys.contains { errors[$0] == nil }
     }
 
-    func run(_ query: String, _ sites: [BoxSite], append: Bool = false, category: String? = nil) {
+    func retry(_ sites:[BoxSite]) {
+        run(term,sites,append:true,category:categoryID,retryOnly:true)
+    }
+
+    func run(_ query: String, _ sites: [BoxSite], append: Bool = false, category: String? = nil, retryOnly:Bool = false) {
         stop()
-        if categoryID != category { results = []; seen.removeAll(); page = 0 }
-        categoryID = category
-        var replacing = !append && query == term && sites.count == 1 && !results.isEmpty && results.allSatisfy { $0.site.id == sites.first?.id }
-        if replacing { page = 0 }
-        else if !append || query != term {
-            results = []
-            seen.removeAll()
-            page = 0
+        let same = query == term && categoryID == category
+        let continuing = append && same
+        var replacing = !continuing && same && sites.count == 1 && !results.isEmpty && results.allSatisfy { $0.site.id == sites.first?.id }
+        let eligible = sites.filter { query.isEmpty || $0.supportsSearch }
+        if !continuing {
+            pages.removeAll()
+            errors.removeAll()
+            if !replacing { results = []; seen.removeAll() }
+            for site in eligible { pages[site.id] = 1 }
         }
+        let targets = eligible.filter { pages[$0.id] != nil && retryOnly == (errors[$0.id] != nil) }
+            .sorted { $0.priority < $1.priority }
+        let requested = pages
+        categoryID = category
         term = query
-        count = sites.count
+        count = targets.count
         progress = 0
-        failures = []
+        failures = errors.values.sorted()
         hasNext = false
-        running = !sites.isEmpty
-        let next = page + 1
-        let targets = sites.sorted { $0.priority < $1.priority }
+        running = !targets.isEmpty
         worker = Task { [weak self] in
             await withTaskGroup(of: Batch.self) { group in
                 var cursor = targets.makeIterator()
                 func schedule(_ site: BoxSite) {
+                    let next = requested[site.id] ?? 1
                     group.addTask {
                         do {
                             try Task.checkCancellation()
-                            if let category { return Batch(items: try await site.category(category,page:next)) }
-                            if query.isEmpty && next == 1 { return Batch(items: try await site.browse()) }
-                            return Batch(items: try await site.search(query, page: next))
-                        } catch { return Batch(problem: site.name + " · " + error.localizedDescription) }
+                            let rows: [BoxHit]
+                            if let category { rows = try await site.category(category,page:next) }
+                            else if query.isEmpty && next == 1 { rows = try await site.browse() }
+                            else { rows = try await site.search(query,page:next) }
+                            return Batch(id:site.id,items:rows)
+                        } catch { return Batch(id:site.id,problem:site.name + " · " + error.localizedDescription) }
                     }
                 }
                 for _ in 0..<5 { if let site = cursor.next() { schedule(site) } }
                 for await batch in group {
                     guard !Task.isCancelled, let self else { group.cancelAll(); return }
                     self.progress += 1
-                    if let error = batch.problem { self.failures.append(error) }
-                    if replacing && !batch.items.isEmpty {
-                        self.results = []
-                        self.seen.removeAll()
-                        replacing = false
-                    }
-                    let fresh = batch.items.filter { self.seen.insert($0.id).inserted }
-                    if !fresh.isEmpty {
-                        self.results.append(contentsOf: fresh)
-                        self.hasNext = true
+                    self.errors[batch.id] = batch.problem
+                    if batch.problem == nil {
+                        if replacing && !batch.items.isEmpty {
+                            self.results = []
+                            self.seen.removeAll()
+                            replacing = false
+                        }
+                        let fresh = batch.items.filter { self.seen.insert($0.id).inserted }
+                        if fresh.isEmpty { self.pages[batch.id] = nil }
+                        else {
+                            self.results.append(contentsOf:fresh)
+                            self.pages[batch.id] = (requested[batch.id] ?? 1) + 1
+                        }
                     }
                     if let site = cursor.next() { schedule(site) }
                 }
             }
-            guard !Task.isCancelled else { return }
-            if replacing && self?.failures.isEmpty == true { self?.failures = ["站点未返回新内容，已保留上次结果。"] }
-            self?.page = next
-            self?.running = false
+            guard !Task.isCancelled, let self else { return }
+            self.failures = self.errors.values.sorted()
+            if replacing && self.failures.isEmpty { self.failures = ["站点未返回新内容，已保留上次结果。"] }
+            self.hasNext = self.pages.keys.contains { self.errors[$0] == nil }
+            self.running = false
+        }
+    }
+}
+
+struct SearchScopePicker: View {
+    @EnvironmentObject private var box: BoxCatalog
+    @Binding var scope: String
+    var includeLibrary = true
+    var body: some View {
+        let active = box.active.filter(\.supportsSearch)
+        let ids = Set(active.map(\.id))
+        Picker("搜索范围",selection:$scope) {
+            Text(includeLibrary ? "全部可搜索站点和媒体库" : "全部可搜索站点").tag("")
+            if includeLibrary { Text("仅媒体库").tag("local") }
+            Section("按订阅") {
+                ForEach(box.feeds.filter { $0.sites.contains(where:{ ids.contains($0.id) }) }) { feed in
+                    Text(feed.name + " · " + String(feed.id.uuidString.prefix(4))).tag("feed:" + feed.id.uuidString)
+                }
+            }
+            Section("按站点") {
+                ForEach(active) { Text($0.name).tag($0.id) }
+            }
         }
     }
 }
@@ -93,11 +134,12 @@ struct Lookup: View {
     @AppStorage("query.store") private var remember = true
     @AppStorage("query.history") private var log = Data()
     var recent: [String] { (try? JSONDecoder().decode([String].self, from: log)) ?? [] }
-    var sites: [BoxSite] { box.active.filter { !$0.utility && (scope.isEmpty || scope == $0.id) } }
+    @AppStorage("query.exact") private var exact = false
+    var sites: [BoxSite] { box.searchSites(scope) }
     var groups: [[BoxHit]] {
         var keys = [String]()
         var table = [String: [BoxHit]]()
-        for hit in engine.results {
+        for hit in engine.results where !exact || hit.title.localizedCaseInsensitiveCompare(engine.term) == .orderedSame {
             if table[hit.grouping] == nil { keys.append(hit.grouping) }
             table[hit.grouping, default: []].append(hit)
         }
@@ -116,11 +158,8 @@ struct Lookup: View {
 
     var body: some View {
         List {
-            Picker("搜索范围", selection: $scope) {
-                Text("全部内容站和媒体库").tag("")
-                Text("仅媒体库").tag("local")
-                ForEach(box.active.filter { !$0.utility }) { Text($0.name).tag($0.id) }
-            }
+            SearchScopePicker(scope:$scope)
+            Toggle("精确匹配片名",isOn:$exact)
             if submitted {
                 hits
             } else {
@@ -159,7 +198,8 @@ struct Lookup: View {
     }
 
     @ViewBuilder private var hits: some View {
-        let local = (scope.isEmpty || scope == "local") ? db.films.filter { db.matches($0, engine.term) } : []
+        let visibleGroups = groups
+        let local = (scope.isEmpty || scope == "local") ? db.films.filter { exact ? [$0.title,$0.series ?? ""].contains(where: { $0.localizedCaseInsensitiveCompare(engine.term) == .orderedSame }) : db.matches($0,engine.term) } : []
         if engine.running {
             HStack {
                 ProgressView(value: Double(engine.progress), total: Double(max(engine.count, 1)))
@@ -173,9 +213,10 @@ struct Lookup: View {
                 }
             }
         }
-        if !engine.results.isEmpty {
+        if !visibleGroups.isEmpty || engine.hasNext {
             Section("在线结果") {
-                ForEach(groups, id: \.first?.id) { choices in
+                if visibleGroups.isEmpty && !engine.running { Text("当前页没有匹配项，可继续加载。") }
+                ForEach(visibleGroups, id: \.first?.id) { choices in
                     if let film = choices.first {
                         NavigationLink { BoxDetail(matches: choices, play: nav.play) } label: {
                             HStack(spacing: 14) {
@@ -194,6 +235,7 @@ struct Lookup: View {
                 }
             }
         } else if !engine.running && local.isEmpty { Text("没有找到相关影片") }
+        if engine.canRetry { Button("仅重试失败站点") { engine.retry(sites) } }
         if !engine.failures.isEmpty {
             DisclosureGroup("未响应的站点 · \(engine.failures.count)") {
                 ForEach(engine.failures.indices, id: \.self) { Text(engine.failures[$0]).font(.caption) }

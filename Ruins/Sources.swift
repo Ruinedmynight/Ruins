@@ -132,6 +132,7 @@ struct Preferences: View {
     @AppStorage("player.seekStep") private var step = 10
     @AppStorage("outroSeconds") private var outro = 0
     @AppStorage("autoNext") private var next = false
+    @AppStorage("player.renew") private var renew = true
     @AppStorage("tryRoutes") private var retry = false
     var body: some View {
         Form {
@@ -165,6 +166,7 @@ struct Preferences: View {
                     Text("关闭").tag(0)
                     ForEach([30,60,90,120,180],id:\.self) { Text("剩余 \($0) 秒").tag($0) }
                 }
+                Toggle("中断后刷新播放地址",isOn:$renew)
                 Toggle("失败时切换线路", isOn: $retry)
                 Toggle("显示弹幕", isOn: $chat)
             }

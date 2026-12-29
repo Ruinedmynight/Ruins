@@ -12,6 +12,8 @@ struct BoxSite:Identifiable,Codable,Hashable {
     var jar:URL?
     var digest:String?
     var owner: UUID?
+    var searchable: Bool?
+    var supportsSearch: Bool { !utility && searchable != false }
     var utility:Bool {
         plugin=="cat" && ["push","baseset","mypan","gengxin"].contains(api.deletingLastPathComponent().lastPathComponent)
     }
@@ -101,12 +103,14 @@ struct BoxSite:Identifiable,Codable,Hashable {
             }
             return []
         }
+        guard supportsSearch else { return [] }
         let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
         let fallback = try await search(keyword,page:1)
         if fallback.isEmpty { await expireSession() }
         return fallback
     }
     func search(_ term:String,page:Int) async throws->[BoxHit] {
+        if !term.isEmpty && !supportsSearch { throw Issue("该站点不支持搜索。") }
         var p=["pg":String(page)]
         if type != 4 {p["ac"]="list"}
         if !term.isEmpty {p["wd"]=term}
@@ -169,9 +173,43 @@ struct BoxFeed:Identifiable,Codable {
         r.setValue("Ruins/1.2.0 (iOS)",forHTTPHeaderField:"User-Agent")
         return try await Tracks.fetch(r,redirect:true)
     }
+    static func configuration(_ data:Data) throws -> [String:Any] {
+        guard data.count <= 12_000_000 else { throw Issue("订阅配置过大。") }
+        var bytes = data
+        for depth in 0...2 {
+            let value = try? JSONSerialization.jsonObject(with:bytes,options:[.json5Allowed,.fragmentsAllowed])
+            if let root = value as? [String:Any] {
+                if root["sites"] == nil, root["urls"] == nil, root["video"] == nil,
+                   let nested = root["data"] as? [String:Any] { return nested }
+                return root
+            }
+            if let list = value as? [Any], !list.isEmpty {
+                let rows = list.compactMap { $0 as? [String:Any] }
+                if rows.contains(where: { $0["api"] != nil }) { return ["sites":list] }
+                if rows.contains(where: { $0["url"] != nil }) || list.allSatisfy({ $0 is String }) { return ["urls":list] }
+            }
+            guard depth < 2 else { break }
+            if let string = value as? String { bytes = Data(string.utf8); continue }
+            var text = String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
+            for prefix in ["data:application/json;base64,","base64://","base64,"] where text.hasPrefix(prefix) {
+                text.removeFirst(prefix.count)
+                break
+            }
+            text.removeAll { $0.isWhitespace }
+            text = text.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
+            text += String(repeating:"=",count:(4 - text.utf8.count % 4) % 4)
+            guard !text.isEmpty, let decoded = Data(base64Encoded:text) else { break }
+            bytes = decoded
+        }
+        throw Issue("无法读取订阅，请检查 JSON 或 Base64 配置。")
+    }
+
     static func parse(_ data:Data,base:URL,name:String) throws->BoxFeed {
-        guard let root=try JSONSerialization.jsonObject(with:data,options:[.json5Allowed]) as? [String:Any],
-              let rows=(root["sites"] ?? (root["video"] as? [String:Any])?["sites"]) as? [[String:Any]] else {throw Issue("需要带 sites 数组的 TVBox 配置，请使用单条配置网址。")}
+        try parseRoot(configuration(data),base:base,name:name)
+    }
+    static func parseRoot(_ root:[String:Any],base:URL,name:String) throws->BoxFeed {
+        guard let entries = (root["sites"] ?? (root["video"] as? [String:Any])?["sites"]) as? [Any] else {throw Issue("需要带 sites 数组的 TVBox 配置。")}
+        let rows = entries.compactMap { $0 as? [String:Any] }
         var seen=Set<String>(),list=[BoxSite]()
         for row in rows {
             let type=Int(BoxHit.str(row["type"])) ?? 1
@@ -207,11 +245,12 @@ struct BoxFeed:Identifiable,Codable {
                 guard [0,1,4].contains(type),let url=BoxHit.link(raw,base:base),raw.contains("/") else {continue}
                 api=url;plugin=nil
             }
-            let site=BoxSite(name:label.isEmpty ? (api.host ?? "站点"):label,api:api,type:type,ext:ext,enabled:plugin==nil && BoxHit.str(row["searchable"]) != "0",plugin:plugin,jar:archive)
+            let canSearch = !["0","false","no"].contains(BoxHit.str(row["searchable"]).lowercased())
+            let site=BoxSite(name:label.isEmpty ? (api.host ?? "站点"):label,api:api,type:type,ext:ext,enabled:plugin==nil && canSearch,plugin:plugin,jar:archive,searchable:canSearch)
             if seen.insert(site.id).inserted {list.append(site)}
         }
         guard !list.isEmpty else {throw Issue("未发现兼容的 TVBox 站点。请检查 sites、type 和 api。")}
-        return BoxFeed(name:name.isEmpty ? (base.host ?? "TVBox"):name,url:base,sites:list,skipped:rows.count-list.count)
+        return BoxFeed(name:name.isEmpty ? (base.host ?? "TVBox"):name,url:base,sites:list,skipped:entries.count-list.count)
     }
 }
 struct PlayLink:Codable,Identifiable {
@@ -468,6 +507,16 @@ final class BoxCatalog:ObservableObject {
     }
     var active: [BoxSite] { catalog(activeOnly: true) }
     var directory: [BoxSite] { catalog(activeOnly: false) }
+    func searchSites(_ scope: String) -> [BoxSite] {
+        guard scope != "local" else { return [] }
+        let available = active.filter(\.supportsSearch)
+        if scope.isEmpty { return available }
+        if let feed = feeds.first(where: { "feed:" + $0.id.uuidString == scope }) {
+            let ids = Set(feed.sites.map(\.id))
+            return available.filter { ids.contains($0.id) }
+        }
+        return available.filter { $0.id == scope }
+    }
     @Published private(set) var failures = [UUID:String]()
     @Published private(set) var refreshing = Set<UUID>()
 
@@ -530,16 +579,20 @@ final class BoxCatalog:ObservableObject {
                 let site=BoxSite(name:label,api:scriptURL,type:3,enabled:false,plugin:"js",digest:digest)
                 feed=BoxFeed(name:label,url:u,sites:[site],skipped:0)
             }
-        } else if let root=try? JSONSerialization.jsonObject(with:rawData,options:[.json5Allowed]) as? [String:Any],root["sites"]==nil,let children=root["urls"] as? [[String:Any]] {
-            var all=[BoxSite](),seen=Set<String>(),skipped=0
-            for child in children.prefix(10) {
-                try Task.checkCancellation()
-                guard let url=BoxHit.link(BoxHit.str(child["url"]),base:u),let data=try? await BoxFeed.get(url),let f=try? BoxFeed.parse(data,base:url,name:"") else {skipped+=1;continue}
-                all+=f.sites.filter{seen.insert($0.id).inserted};skipped+=f.skipped
-            }
-            guard !all.isEmpty else {throw Issue("多仓配置没有可用子订阅。")}
-            feed=BoxFeed(name:name.isEmpty ? (u.host ?? "多仓"):name,url:u,sites:Array(all.prefix(200)),skipped:skipped+max(0,all.count-200))
-        } else {feed=try BoxFeed.parse(rawData,base:u,name:name)}
+        } else {
+            let root = try BoxFeed.configuration(rawData)
+            if root["sites"] == nil, root["video"] == nil, let children = root["urls"] as? [Any] {
+                var all=[BoxSite](),seen=Set<String>(),skipped=max(0,children.count-10)
+                for child in children.prefix(10) {
+                    try Task.checkCancellation()
+                    let path = BoxHit.str((child as? [String:Any])?["url"] ?? child)
+                    guard let url=BoxHit.link(path,base:u),let data=try? await BoxFeed.get(url),let f=try? BoxFeed.parse(data,base:url,name:"") else {skipped+=1;continue}
+                    all+=f.sites.filter{seen.insert($0.id).inserted};skipped+=f.skipped
+                }
+                guard !all.isEmpty else {throw Issue("多仓配置没有可用子订阅。")}
+                feed=BoxFeed(name:name.isEmpty ? (u.host ?? "多仓"):name,url:u,sites:Array(all.prefix(200)),skipped:skipped+max(0,all.count-200))
+            } else {feed=try BoxFeed.parseRoot(root,base:u,name:name)}
+        }
         try Task.checkCancellation()
         return feed
     }

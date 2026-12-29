@@ -20,6 +20,14 @@ final class PlaybackClock:ObservableObject {
 }
 
 struct Cinema: UIViewControllerRepresentable {
+    @AppStorage("player.frame") private var framing = "fit"
+    private var gravity: AVLayerVideoGravity {
+        switch framing {
+        case "fill": return .resizeAspectFill
+        case "stretch": return .resize
+        default: return .resizeAspect
+        }
+    }
     @EnvironmentObject var position:PlaybackClock
     let film: Film
     let speed: Float
@@ -41,6 +49,7 @@ struct Cinema: UIViewControllerRepresentable {
     func makeCoordinator() -> Session { Session(film, library, showChat) }
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
+        vc.videoGravity = gravity
         vc.allowsPictureInPicturePlayback = true
         vc.canStartPictureInPictureAutomaticallyFromInline = true
         let session = context.coordinator
@@ -55,8 +64,9 @@ struct Cinema: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
         let s=context.coordinator
+        if vc.videoGravity != gravity { vc.videoGravity = gravity }
         s.film=film
-        if s.rate != speed {s.rate=speed;s.player.defaultRate=speed;if s.player.rate>0 {s.player.rate=speed}}
+        if s.rate != speed {s.rate=speed;s.player.defaultRate=speed;if s.player.rate>0 && !s.boosting {s.player.rate=speed}}
         s.captions=captions; s.chat=showChat; s.delay=delay; s.ended=ended
         s.tick(s.player.currentTime().seconds)
     }
@@ -69,6 +79,7 @@ struct Cinema: UIViewControllerRepresentable {
 final class Session {
     var film: Film
     var rate:Float=1
+    var boosting = false
     let tracks=max(1,min(6,UserDefaults.standard.object(forKey:"density") as? Int ?? 4))
     let alpha=UserDefaults.standard.object(forKey:"opacityChat") as? Double ?? 0.88
     let db: Library
@@ -104,6 +115,13 @@ final class Session {
             item=AVPlayerItem(asset:adapter.asset())
         } else {item=AVPlayerItem(url:url)}
         gestures.attach(vc.view)
+        gestures.boost = { [weak self] active in
+            guard let self, self.active, self.boosting != active else { return false }
+            if active && (self.player.rate <= 0 || self.player.rate >= 2) { return false }
+            self.boosting = active
+            if self.player.rate > 0 { self.player.rate = active ? 2 : self.rate }
+            return true
+        }
         gestures.episode = { [weak self] step in self?.position?.episode(step) }
         gestures.jump={ [weak self] seconds in
             guard let p=self?.player,let length=p.currentItem?.duration.seconds,length.isFinite,p.currentTime().seconds.isFinite else {return}
@@ -249,6 +267,8 @@ struct Screening: View {
     @State private var revision=0
     @AppStorage("tryRoutes") private var tryRoutes=false
     @State private var attempted=Set<String>()
+    @State private var renewed = Set<String>()
+    @AppStorage("player.renew") private var renew = true
     @State private var stopAt:Date?
     @State var tracksPanel=false
     @State var immersive=false
@@ -261,6 +281,23 @@ struct Screening: View {
     }
     var items:[Film] {db.queue(for:start)}
     @AppStorage("playerMode") var mode=0
+    @AppStorage("player.frame") private var framing = "fit"
+    private var frameMenu: some View {
+        let common = ["fit","fill","stretch"]
+        let value = Binding<String>(get:{ compatibility || common.contains(framing) ? framing : "fit" },set:{ framing = $0 })
+        return Menu {
+            Picker("画面尺寸",selection:value) {
+                Text("适应屏幕").tag("fit")
+                Text("填满并裁切").tag("fill")
+                Text("拉伸铺满").tag("stretch")
+                if compatibility {
+                    ForEach(["4:3","5:4","16:9","16:10","18:9","21:9"],id:\.self) { ratio in
+                        Text(ratio).tag(ratio)
+                    }
+                }
+            }
+        } label: { Label("画面尺寸",systemImage:"aspectratio") }
+    }
     var compatibility:Bool {mode==2 || (mode==0 && (film.useMPV || !streamHeaders.isEmpty || (resolved.map{CatDevice.local($0) && $0.path.contains("/proxy")} ?? false)))}
     func adjacent(_ n:Int)->Film? {
         guard let i=items.firstIndex(where:{$0.id==film.id}),items.indices.contains(i+n) else { return nil }
@@ -272,9 +309,10 @@ struct Screening: View {
     private func switchTo(_ item: Film, line: PlayLink? = nil, resume: Bool = false) {
         var next = item
         if resume {
-            if clock.value > 0 { next.position = clock.value }
+            if clock.value.isFinite && clock.value > 0 { next.position = clock.value }
         } else {
             attempted.removeAll()
+            renewed.removeAll()
             clock.clearLoop()
             clock.duration = 0
             clock.value = 0
@@ -304,6 +342,12 @@ struct Screening: View {
 
     private func recover() {
         locked = false
+        if renew, resolved != nil, activeAction != nil, clock.value.isFinite, clock.value > 5,
+           !renewed.contains(selectedAddress) {
+            renewed.insert(selectedAddress)
+            switchTo(current ?? start,line:route,resume:true)
+            return
+        }
         guard tryRoutes, attempted.count < 3 else { return }
         if let url = resolved, let i = pageLinks.firstIndex(of: url), pageLinks.indices.contains(i + 1) {
             attempted.insert(url.absoluteString)
@@ -331,6 +375,7 @@ struct Screening: View {
 
     private var options: some View {
         Menu {
+            frameMenu
             if pageLinks.count > 1 { qualityMenu }
             Picker("播放内核", selection: $mode) {
                 Text("自动").tag(0)
@@ -339,6 +384,7 @@ struct Screening: View {
             }
             Toggle("自动连播", isOn: $autoNext)
             Toggle("自动换线", isOn: $tryRoutes)
+            Toggle("中断后刷新播放地址",isOn:$renew)
             SegmentActions(clock: clock)
             Picker("跳过片头", selection: $introSeconds) {
                 Text("关闭").tag(0)
@@ -479,7 +525,7 @@ struct Screening: View {
             if immersive {
                 HStack {
                     Button { locked.toggle() } label: { Label("锁定触控", systemImage: locked ? "lock.fill" : "lock.open") }
-                    if !locked { Button { immersive = false } label: { Label("还原", systemImage: "arrow.down.right.and.arrow.up.left") } }
+                    if !locked { frameMenu; lines; Button { immersive = false } label: { Label("还原", systemImage: "arrow.down.right.and.arrow.up.left") } }
                 }.labelStyle(.iconOnly).padding().background(.ultraThinMaterial, in: Capsule()).padding(8)
             }
         }

@@ -18,6 +18,17 @@ async function test(){
         const r=await call("search",{wd:"abc"},prefix+"{search(k){return {word:k}}}")
         assert.equal(r.word,"abc")
     }
+    const aliasSource='const find = word => [{vod_id:1,vod_name:word}]\nexport { find as search }'
+    assert.equal((await call('search',{wd:'named'},aliasSource)).list[0].vod_name,'named')
+    const factory='module.exports=async()=>({init(ext){this.ext=ext},search(key){return [{vod_id:1,vod_name:this.ext+key}]}})'
+    assert.equal((await call('search',{wd:'/movie'},factory)).list[0].vod_name,base+'/movie')
+    const wrapper='module.exports={__jsEvalReturn(){return {init(ext){this.host=ext},homeVideoContent(){return [{vod_id:2,vod_name:this.host}]}}}}'
+    assert.equal((await call('home',{},wrapper)).list[0].vod_name,base)
+    const mixed='module.exports={home(){return {class:[{type_id:1}]}},homeVideoContent(){return [{vod_id:2}]},player:()=>JSON.stringify(["HD","https://example.org/a.mp4"])}'
+    assert.equal((await call('classes',{},mixed)).class[0].type_id,1)
+    assert.equal((await call('home',{},mixed)).list[0].vod_id,2)
+    assert.equal((await call('play',{},mixed)).url[1],base+'/a.mp4')
+    console.log("PASS: aliases, async CommonJS factories, nested init, separate category and home APIs, JSON quality arrays")
     const parse=new Function("document","location", "return "+fs.readFileSync("Runtime/Page.js","utf8").trim())
     const doc={baseURI:base+"/watch.html",querySelectorAll(sel){
         if(sel.startsWith("video"))return [{getAttribute:k=>k==="src"?"/video.mp4":null}]
