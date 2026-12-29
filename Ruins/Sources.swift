@@ -57,10 +57,10 @@ struct Connections: View {
             } else {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack(spacing:12) {
-                        ForEach(visibleFeeds.prefix(8)) { feed in
+                        ForEach(visibleFeeds.prefix(disabledOnly ? box.feeds.count : 8)) { feed in
                             NavigationLink {
-                                ForEach($box.feeds) { $item in
-                                    if item.id == feed.id { SitePicker(feed:$item) }
+                                if let index = box.feeds.firstIndex(where: { $0.id == feed.id }) {
+                                    SitePicker(feed:$box.feeds[index])
                                 }
                             } label: { SubscriptionCard(feed:feed) }
                             .buttonStyle(.plain)
@@ -75,7 +75,7 @@ struct Connections: View {
                 Spacer()
                 if !box.feeds.isEmpty {
                     Button(disabledOnly ? "最近使用" : "已关闭") { disabledOnly.toggle() }
-                    NavigationLink("查看全部") { BoxSettings() }
+                    NavigationLink("查看全部") { BoxSettings() }.buttonStyle(.borderless)
                 }
             }.textCase(nil).padding(.bottom,4)
         }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)

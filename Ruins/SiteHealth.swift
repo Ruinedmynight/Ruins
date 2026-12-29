@@ -202,7 +202,7 @@ struct SitePicker:View {
     }
     var body:some View {
         List {
-            SourcePanelLink(feed: feed)
+            if feed.profile?.allowed != false && !starting { SourcePanelLink(feed: feed) }
             if let profile = feed.profile {
                 Section("本机运行") {
                     if profile.allowed && !starting {
@@ -214,7 +214,7 @@ struct SitePicker:View {
                                 Button("确认停止", role: .destructive) { PanelWeb.forget(feed.id); profile.revoke(); box.objectWillChange.send() }
                             }
                     } else {
-                        Button("重新授权并启动") { restart = true }
+                        Button("重新授权并启动") { restart = true }.disabled(starting)
                             .confirmationDialog("允许此源在本机运行？模块可访问文件与网络，仅授权可信来源。",isPresented:$restart) {
                                 Button("信任并启动") {
                                     profile.authorize()

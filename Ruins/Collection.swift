@@ -98,7 +98,7 @@ struct Spotlight: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("刷新推荐") { refreshID += 1 }
+                    Button("刷新推荐") { online = true; refreshID += 1 }
                     StationPicker()
                 } label: { Label("推荐站点", systemImage: "slider.horizontal.3") }
             }
