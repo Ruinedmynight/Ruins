@@ -19,6 +19,22 @@ struct Spotlight: View {
     @State private var refreshID = 0
     @State private var index = 0
 
+    @AppStorage("watch.hero") private var hero = true
+    @AppStorage("watch.resume") private var resume = true
+    @AppStorage("watch.saved") private var saved = true
+    @AppStorage("watch.online") private var online = true
+    @State private var editing = false
+
+    private func shelf(_ title: String, _ rows: [Film]) -> some View {
+        VStack(alignment:.leading, spacing:12) {
+            Text(title).font(.title2.bold()).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators:false) {
+                LazyHStack(alignment:.top,spacing:14) {
+                    ForEach(rows.prefix(12)) { row in FilmTile(film:row).frame(width:136) }
+                }.padding(.horizontal)
+            }
+        }
+    }
     private var picks: [Film] {
         var ids = Set<UUID>()
         let recent = db.history.filter { $0.position > 0 }
@@ -30,7 +46,7 @@ struct Spotlight: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 let items = picks
-                if !items.isEmpty {
+                if hero && !items.isEmpty {
                     TabView(selection: $index) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { i, film in
                             Feature(film: film).padding(.horizontal, 16).tag(i)
@@ -40,6 +56,10 @@ struct Spotlight: View {
                     .frame(height: 304)
                     .onChange(of: items.map(\.id)) { _ in index = 0 }
                 }
+                let ongoing = db.history.filter { $0.position > 0 }
+                let favorites = db.films.filter(\.favorite)
+                if resume && !ongoing.isEmpty { shelf("继续观看",ongoing) }
+                if saved && !favorites.isEmpty { shelf("我的收藏",favorites) }
                 if box.active.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("添加片源").font(.title2.bold())
@@ -48,24 +68,34 @@ struct Spotlight: View {
                             Label("导入影片或连接媒体服务器", systemImage: "folder.badge.plus")
                         }
                     }.padding(.horizontal)
-                } else {
+                } else if online {
                     if waiting { ProgressView("正在加载站点推荐").padding(.horizontal) }
                     OnlineRows(waiting: $waiting, retry: $refreshID, art: $art, titles: $nav.suggestions, play: nav.play)
                 }
-                if !db.history.isEmpty {
-                    Text("最近观看").font(.title2.bold()).padding(.horizontal)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(db.history.prefix(12)) { row in
-                                FilmTile(film: row).frame(width: 136)
-                            }
-                        }.padding(.horizontal)
-                    }
+                if !box.active.isEmpty && !online && !(hero && !items.isEmpty) && !(resume && !ongoing.isEmpty) && !(saved && !favorites.isEmpty) {
+                    Button("选择首页栏目") { editing = true }.padding()
                 }
             }.padding(.vertical)
         }
-        .navigationTitle("Ruins")
+        .navigationTitle("现在观看")
+        .sheet(isPresented:$editing) {
+            NavigationStack {
+                Form {
+                    Section("显示栏目") {
+                        Toggle("精选轮播",isOn:$hero)
+                        Toggle("继续观看",isOn:$resume)
+                        Toggle("我的收藏",isOn:$saved)
+                        Toggle("站点推荐",isOn:$online)
+                    }
+                    StationPicker()
+                }.navigationTitle("编辑现在观看").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { editing = false } } }
+            }.presentationDetents([.medium,.large])
+        }
         .toolbar {
+            ToolbarItem(placement:.navigationBarTrailing) {
+                Button { editing = true } label: { Label("编辑现在观看",systemImage:"square.and.pencil") }
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button("刷新推荐") { refreshID += 1 }

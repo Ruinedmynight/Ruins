@@ -215,8 +215,11 @@ struct Screening: View {
     @State private var queueQuery=""
     @State private var locked=false
     @State private var descending=false
+    @State private var seasonFilter: Int?
+    @AppStorage("player.thinProgress") private var thinProgress = true
+    private var seasons: [Int] { Set(items.compactMap(\.season)).sorted() }
     var playlist:[Film] {
-        let list=items.filter{queueQuery.isEmpty || ($0.label+" "+$0.title).localizedCaseInsensitiveContains(queueQuery)}
+        let list = items.filter { (seasonFilter == nil || $0.season == seasonFilter) && (queueQuery.isEmpty || ($0.label+" "+$0.title).localizedCaseInsensitiveContains(queueQuery)) }
         return descending ? Array(list.reversed()):list
     }
     @AppStorage("autoTracks") var autoTracks=true
@@ -385,7 +388,7 @@ struct Screening: View {
             Spacer()
             Button { tracksPanel = true } label: { Label("字幕与弹幕", systemImage: "captions.bubble") }
             Spacer()
-            Button { queue = true } label: { Label("播放列表", systemImage: "list.bullet") }
+            Button { seasonFilter = seasons.count > 1 ? film.season : nil; queue = true } label: { Label("播放列表", systemImage: "list.bullet") }
             Spacer()
             Button { immersive = true } label: { Label("沉浸模式", systemImage: "arrow.up.left.and.arrow.down.right") }
             Spacer()
@@ -432,6 +435,17 @@ struct Screening: View {
             if immersive && locked { Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture {} }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment:.bottom) {
+            if immersive && thinProgress && !clock.failed {
+                TimelineView(.periodic(from:.now,by:0.5)) { _ in
+                    if clock.duration.isFinite && clock.duration > 0 && clock.value.isFinite {
+                        GeometryReader { geo in
+                            Color.orange.frame(width:geo.size.width * CGFloat(min(1,max(0,clock.value / clock.duration))))
+                        }.frame(height:2).background(.white.opacity(0.22))
+                    }
+                }.allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if immersive {
                 HStack {
@@ -444,7 +458,15 @@ struct Screening: View {
 
     private var queueSheet: some View {
         NavigationStack {
-            List(playlist) { row in
+            List {
+                if seasons.count > 1 {
+                    Picker("选季",selection:$seasonFilter) {
+                        Text("全部剧集").tag(nil as Int?)
+                        ForEach(seasons,id:\.self) { n in Text("第 \(n) 季").tag(Optional(n)) }
+                    }
+                }
+                if playlist.isEmpty { Text("没有匹配的剧集").foregroundStyle(.secondary) }
+                ForEach(playlist) { row in
                 Button { switchTo(row); queue = false } label: {
                     HStack {
                         Cover(film: row).frame(width: 78, height: 48).cornerRadius(7)
@@ -455,6 +477,7 @@ struct Screening: View {
                         Spacer()
                         if row.id == film.id { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.orange) }
                     }
+                }
                 }
             }
             .searchable(text: $queueQuery, prompt: "按标题或集数查找")

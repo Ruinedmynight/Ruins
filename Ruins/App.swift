@@ -113,8 +113,8 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $nav.tab) {
-            NavigationStack { Spotlight() }.tabItem { Label("放映厅", systemImage: "play.rectangle.fill") }.tag(0)
-            NavigationStack { Connections() }.tabItem { Label("片源", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
+            NavigationStack { Spotlight() }.tabItem { Label("现在观看", systemImage: "play.rectangle.fill") }.tag(0)
+            NavigationStack { Connections() }.tabItem { Label("点播源", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             NavigationStack { CollectionView() }.tabItem { Label("媒体库", systemImage: "rectangle.stack.fill") }.tag(2)
             NavigationStack { Lookup() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(4)
             NavigationStack { Preferences() }.tabItem { Label("设置", systemImage: "gearshape") }.tag(3)

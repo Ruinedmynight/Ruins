@@ -177,7 +177,10 @@ struct NodeVitals:View {
 
 struct SitePicker:View {
     @EnvironmentObject var box: BoxCatalog
-    @State private var confirmingStop = false
+    @State private var confirmingStop = false, restart = false, starting = false
+    @State private var startupError = ""
+    @AppStorage("sources.recent") private var recent = ""
+    @EnvironmentObject private var navigation: Navigation
     @Binding var feed:BoxFeed
     init(feed:Binding<BoxFeed>,initial:String=""){
         self._feed=feed
@@ -202,7 +205,7 @@ struct SitePicker:View {
             SourcePanelLink(feed: feed)
             if let profile = feed.profile {
                 Section("本机运行") {
-                    if profile.allowed {
+                    if profile.allowed && !starting {
                         NavigationLink("模块更新与自有片单") {
                             CatDashboard(profile: profile, feedID: feed.id).defaultAppStorage(profile.prefs)
                         }
@@ -210,7 +213,18 @@ struct SitePicker:View {
                             .confirmationDialog("仅停止当前源，保留其配置。", isPresented: $confirmingStop) {
                                 Button("确认停止", role: .destructive) { PanelWeb.forget(feed.id); profile.revoke(); box.objectWillChange.send() }
                             }
-                    } else { Text("已停用。请在订阅列表点此源的更新按钮，重新授权。") }
+                    } else {
+                        Button("重新授权并启动") { restart = true }
+                            .confirmationDialog("允许此源在本机运行？模块可访问文件与网络，仅授权可信来源。",isPresented:$restart) {
+                                Button("信任并启动") {
+                                    profile.authorize()
+                                    box.objectWillChange.send()
+                                    starting = true
+                                }
+                            }
+                        if starting { ProgressView("正在启动") }
+                    }
+                    if !startupError.isEmpty { Text(startupError).foregroundStyle(.secondary) }
                 }
             }
             Section {
@@ -239,16 +253,33 @@ struct SitePicker:View {
             Section("显示 \(feed.sites.filter(matches).count) · 已启用 \(feed.sites.filter(\.enabled).count)") {
                 ForEach($feed.sites){$site in
                     if matches(site){
+                        HStack {
                         Toggle(isOn:$site.enabled){
                             VStack(alignment:.leading,spacing:5){
                                 Text(site.name).font(.subheadline.bold())
                                 Text(site.utility ? "工具接口 · 不参与聚合搜索":site.engine+" · "+(site.plugin?.hasPrefix("csp_")==true ? site.plugin ?? "":site.api.host ?? "")).font(.caption).foregroundStyle(.secondary)
                             }
                         }.tint(.teal)
+                        if site.enabled && !site.utility && feed.profile?.allowed != false {
+                            NavigationLink { SingleStation(site:site,play:navigation.play) } label: { Image(systemName:"play.circle").font(.title2).accessibilityLabel("浏览本站") }.buttonStyle(.borderless).frame(width:48)
+                        }
+                        }
                     }
                 }
             }
         }.navigationTitle(feed.name).navigationBarTitleDisplayMode(.inline)
         .searchable(text:$filter,prompt:"搜索站点或接口类型")
+        .onAppear {
+            let id = feed.id.uuidString
+            recent = ([id] + recent.components(separatedBy:",").filter { !$0.isEmpty && $0 != id }).prefix(8).joined(separator:",")
+        }
+        .task(id:starting) {
+            guard starting, let profile = feed.profile else { return }
+            defer { starting = false }
+            startupError = ""
+            do { try await IslandNode.shared.ready(profile) }
+            catch { profile.revoke(); startupError = error.localizedDescription }
+            box.objectWillChange.send()
+        }
     }
 }

@@ -27,18 +27,69 @@ struct Connections: View {
     @State private var refreshing: String?
     var playlists: [String] { Set(db.films.compactMap(\.source).filter { Catalog.web($0) != nil }).sorted() }
 
+    @AppStorage("sources.recent") private var recent = ""
+    @State private var disabledOnly = false
+    private var visibleFeeds: [BoxFeed] {
+        let order = recent.components(separatedBy: ",")
+        return box.feeds.filter { !disabledOnly || $0.inactive }.sorted { a,b in
+            let left = order.firstIndex(of: a.id.uuidString) ?? Int.max
+            let right = order.firstIndex(of: b.id.uuidString) ?? Int.max
+            return left == right ? a.date > b.date : left < right
+        }
+    }
+    private var overview: some View {
+        NavigationLink { StationList(play: nav.play) } label: {
+            HStack(spacing: 16) {
+                Image(systemName:"rectangle.stack.fill").font(.title).foregroundStyle(.orange)
+                    .frame(width:54,height:54).background(.orange.opacity(0.14),in:RoundedRectangle(cornerRadius:16))
+                VStack(alignment:.leading,spacing:5) {
+                    Text("全部站点").font(.headline)
+                    Text("\(box.feeds.count) 个订阅 · \(box.active.count) / \(box.directory.count) 已启用")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical,8)
+        }
+    }
+    private var subscriptions: some View {
+        Section {
+            if box.feeds.isEmpty {
+                SubscriptionEntry()
+            } else {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:12) {
+                        ForEach(visibleFeeds.prefix(8)) { feed in
+                            NavigationLink {
+                                ForEach($box.feeds) { $item in
+                                    if item.id == feed.id { SitePicker(feed:$item) }
+                                }
+                            } label: { SubscriptionCard(feed:feed) }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if visibleFeeds.isEmpty { Text("没有已关闭的订阅").foregroundStyle(.secondary) }
+            }
+        } header: {
+            HStack {
+                Text("我的订阅").font(.headline).foregroundStyle(.primary)
+                Spacer()
+                if !box.feeds.isEmpty {
+                    Button(disabledOnly ? "最近使用" : "已关闭") { disabledOnly.toggle() }
+                    NavigationLink("查看全部") { BoxSettings() }
+                }
+            }.textCase(nil).padding(.bottom,4)
+        }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+    }
     var body: some View {
         List {
-            Section("导入") { ImportActions() }
-            Section("订阅与工具") {
-                NavigationLink { BoxSettings() } label: { Label("站源订阅", systemImage: "plus.circle") }
-                NavigationLink { StationList(play: nav.play) } label: {
-                    LabeledContent("全部站点", value: "\(box.active.count) / \(box.directory.count)")
-                }
+            Section {
+                overview
                 if box.active.contains(where: { $0.plugin == "cat" && !$0.utility }) {
-                    NavigationLink("站点检测") { SiteHealth(play: nav.play) }
+                    NavigationLink { SiteHealth(play: nav.play) } label: { Label("站点检测",systemImage:"waveform.path.ecg") }
                 }
             }
+            subscriptions
+            Section("导入") { ImportActions() }
             ServerSection { server in AnyView(CollectionView(source: server.key, title: server.name)) }
             if !playlists.isEmpty {
                 Section("已订阅的片单") {
@@ -66,7 +117,7 @@ struct Connections: View {
                     }
                 }
             }
-        }.navigationTitle("片源")
+        }.navigationTitle("点播源").toolbar { ToolbarItem(placement:.navigationBarTrailing) { NavigationLink { BoxSettings() } label: { Label("添加订阅",systemImage:"plus") } } }
     }
 }
 
@@ -76,11 +127,12 @@ struct Preferences: View {
     @AppStorage("playerMode") private var mode = 0
     @AppStorage("speed") private var speed = 1.0
     @AppStorage("chat") private var chat = true
+    @AppStorage("player.thinProgress") private var thinProgress = true
     @AppStorage("autoNext") private var next = false
     @AppStorage("tryRoutes") private var retry = false
     var body: some View {
         Form {
-            Section("放映厅") {
+            Section("现在观看") {
                 Picker("外观", selection: $theme) {
                     Text("深色").tag(0)
                     Text("浅色").tag(1)
@@ -100,6 +152,7 @@ struct Preferences: View {
                         Text("\(rate, specifier: "%g")×").tag(rate)
                     }
                 }
+                Toggle("沉浸模式细进度条",isOn:$thinProgress)
                 Toggle("自动连播", isOn: $next)
                 Toggle("失败时切换线路", isOn: $retry)
                 Toggle("显示弹幕", isOn: $chat)
@@ -109,10 +162,34 @@ struct Preferences: View {
                 NavigationLink("在线字幕") { Form { SubPreferences() }.navigationTitle("在线字幕") }
                 NavigationLink("海报与简介") { Form { MetadataOptions() }.navigationTitle("TMDB") }
             }
-            Section("Ruins 1.1.0") {
+            Section("Ruins 1.2.0") {
                 Link("AMSMB2 · LGPL 2.1", destination: URL(string: "https://github.com/amosavian/AMSMB2")!)
                 Link("MPVKit", destination: URL(string: "https://github.com/mpvkit/MPVKit")!)
             }
         }.navigationTitle("设置")
+    }
+}
+
+extension BoxFeed {
+    var inactive: Bool { profile?.allowed == false || !sites.contains(where: \.enabled) }
+}
+
+private struct SubscriptionCard: View {
+    let feed: BoxFeed
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Image(systemName:feed.runsLocally ? "iphone" : "globe").font(.title3)
+                Spacer()
+                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            Text(feed.name).font(.headline).lineLimit(1)
+            Text(feed.profile?.allowed == false ? "已停止 · 等待授权" :
+                 feed.inactive ? "已关闭 · 点按管理" : "\(feed.sites.filter(\.enabled).count) 个站点已启用")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(feed.runsLocally ? "本机 · " + String(feed.id.uuidString.prefix(4)) : feed.url.host ?? "网络订阅")
+                .lineLimit(1).font(.caption.bold()).foregroundStyle(feed.inactive ? Color.secondary : Color.orange)
+        }.padding(16).frame(width:192,alignment:.leading)
+        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
 }
