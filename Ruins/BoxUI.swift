@@ -182,6 +182,20 @@ struct BoxDetail:View {
     @State private var note=""
     @State private var busy=false
     @State private var expanded=false
+    @State private var requestID = UUID()
+    @State private var cancelled = false
+    private func cancelDetail(_ message:String) {
+        cancelled = true
+        requestID = UUID()
+        busy = false
+        note = message
+    }
+    private func refreshDetail() {
+        busy = true
+        cancelled = false
+        requestID = UUID()
+        note = ""
+    }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
@@ -203,14 +217,22 @@ struct BoxDetail:View {
                     Text("选择来源").font(.headline)
                     ScrollView(.horizontal,showsIndicators:false) {
                         HStack {ForEach(matches.indices,id:\.self){i in
-                            Button(matches[i].site.name){if source != i {entry=nil;source=i}}.buttonStyle(.bordered).tint(i==source ? .teal:.secondary)
+                            Button(matches[i].site.name){if source != i {entry=nil;source=i;refreshDetail()}}.buttonStyle(.bordered).tint(i==source ? .teal:.secondary)
                         }}
                     }
                 }
                 NavigationLink {MoreSources(hit:matches[source],play:play)} label:{
                     Label("在其他站源搜索此片",systemImage:"magnifyingglass").font(.subheadline.bold())
                 }
-                if busy {ProgressView("正在获取播放线路…")}
+                if busy {
+                    HStack {
+                        ProgressView("正在获取播放线路…")
+                        Spacer()
+                        Button("取消") { cancelDetail("已取消加载。") }
+                    }
+                } else if entry == nil && !note.isEmpty {
+                    Button("重试获取线路") { refreshDetail() }
+                }
                 if !note.isEmpty {Text(note).foregroundStyle(.secondary)}
                 if let entry,entry.lines.indices.contains(selected) {
                     let line=entry.lines[selected]
@@ -231,7 +253,7 @@ struct BoxDetail:View {
                             Button {reversed.toggle()} label:{Label(reversed ? "倒序":"正序",systemImage:"arrow.up.arrow.down")}
                         }
                     }
-                    let visible=rows.indices.filter{filter.isEmpty || line.episodes[$0].name.localizedCaseInsensitiveContains(filter)}
+                    let visible=rows.indices.filter { rows[$0].matchesEpisode(filter) }
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:88))],spacing:10) {
                         ForEach(reversed ? Array(visible.reversed()):visible,id:\.self){i in
                             Button {open(rows,i)} label:{EpisodeChip(name:line.episodes[i].name,saved:history.saved[rows[i].address])}
@@ -245,14 +267,22 @@ struct BoxDetail:View {
                 }
             }.padding()
         }.navigationTitle("影片详情").navigationBarTitleDisplayMode(.inline)
-        .task(id:source){
+        .task(id:requestID) {
+            guard !cancelled else { return }
+            let token = requestID
+            let timeout = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds:25_000_000_000) } catch { return }
+                if requestID == token && busy { cancelDetail("站点响应超时，请重试或切换来源。") }
+            }
+            defer { timeout.cancel() }
             let current=matches[source];busy=true;entry=nil;selected=0;note="";filter=""
             do {
                 let row=try await current.site.details(current)
                 try Task.checkCancellation()
+                guard requestID == token else { return }
                 entry=row
-            } catch {if !Task.isCancelled {note=error.localizedDescription}}
-            if !Task.isCancelled {busy=false}
+            } catch {if !Task.isCancelled && token == requestID {note=error.localizedDescription}}
+            if !Task.isCancelled && token == requestID {busy=false}
         }
     }
     func open(_ rows:[Film],_ index:Int?) {

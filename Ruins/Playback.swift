@@ -88,6 +88,7 @@ final class RangeLoader:NSObject,AVAssetResourceLoaderDelegate {
 final class TouchControl:NSObject,UIGestureRecognizerDelegate {
     var jump:((Double)->Void)?
     var toggle:(()->Void)?
+    var episode:((Int)->Void)?
     weak var host:UIView?
     let toast=UILabel()
     func attach(_ view:UIView) {
@@ -111,7 +112,9 @@ final class TouchControl:NSObject,UIGestureRecognizerDelegate {
     @objc func tapped(_ g:UITapGestureRecognizer) {
         guard let host else {return}
         let fraction=g.location(in:host).x/max(1,host.bounds.width)
-        if fraction<0.33 {jump?(-10)} else if fraction>0.67 {jump?(10)} else {toggle?()}
+        let step = UserDefaults.standard.integer(forKey:"player.seekStep")
+        let seconds = Double([5,10,15,30].contains(step) ? step : 10)
+        if fraction<0.33 {jump?(-seconds)} else if fraction>0.67 {jump?(seconds)} else {toggle?()}
     }
     @objc func swiped(_ g:UIPanGestureRecognizer) {
         guard let host else {return}
@@ -121,6 +124,10 @@ final class TouchControl:NSObject,UIGestureRecognizerDelegate {
             toast.frame=CGRect(x:host.bounds.midX-65,y:host.bounds.midY-22,width:130,height:44)
             toast.text=String(format:"%+.0f 秒",sec);toast.alpha=1;host.bringSubviewToFront(toast)
             if g.state == .ended {jump?(sec)}
+        }
+        if g.state == .ended, abs(d.y) > max(60,host.bounds.height*0.15),
+           abs(d.y) > abs(d.x)*1.6, UserDefaults.standard.bool(forKey:"player.swipeEpisodes") {
+            episode?(d.y < 0 ? 1 : -1)
         }
         if [.ended,.cancelled,.failed].contains(g.state) {toast.alpha=0}
     }
@@ -286,6 +293,7 @@ struct CompatibleScreen:View {
     @MainActor func prepare() async {
         engine.headers=headers
         engine.resume=film.position
+        engine.touch.episode = { [weak position] step in position?.episode(step) }
         position.jump={ [weak engine] t in engine?.seek(t) }
         engine.finish=done
         engine.save={ [db,film] t,d in db.change(film.id){$0.duration=d;$0.position=t;$0.watched=Date()} }

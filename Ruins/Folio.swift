@@ -83,6 +83,23 @@ struct SingleStation:View {
     @StateObject private var result=Aggregate()
     @Environment(\.scenePhase) private var phase
     @State private var paused = false
+    @State private var categories = [BoxSite.Category]()
+    @State private var category: String?
+    private func browse(_ site: BoxSite, _ id: String?) {
+        term = ""
+        category = id
+        result.run("",[site],category:id)
+    }
+    private func categoryBar(_ site: BoxSite) -> some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack {
+                Button("推荐") { browse(site,nil) }.tint(category == nil ? Color.orange : Color.secondary)
+                ForEach(categories) { row in
+                    Button(row.name) { browse(site,row.id) }.tint(category == row.id ? Color.orange : Color.secondary)
+                }
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
     @State var term=""
     private var management:some View {
         ForEach($box.feeds){$feed in
@@ -107,16 +124,17 @@ struct SingleStation:View {
                 if let current=live, !CatDevice.local(site.api) || CatDevice.authorized(site.api) {
                     if !current.utility {
                         TextField("输入片名搜索本站",text:$term).submitLabel(.search).padding().pane(14)
-                            .onSubmit{result.run(term,[current])}
+                            .onSubmit{category = nil; result.run(term,[current])}
+                        if !categories.isEmpty { categoryBar(current) }
                     }
-                    if result.running {ProgressView("正在读取…")}
+                    if result.running { HStack { ProgressView("正在读取…"); Spacer(); Button("取消") { result.stop() } } }
                     else if result.results.isEmpty || !result.failures.isEmpty {
                         Text(result.failures.first ?? "本站暂无首页内容，可尝试搜索。").foregroundStyle(.secondary)
-                        Button("重新加载") { result.run(result.term, [current]) }
+                        Button("重新加载") { result.run(result.term, [current], category:category) }
                     }
                     HitGrid(items:result.results,play:play)
-                    if !result.running && result.hasNext && !result.term.isEmpty {
-                        Button("下一页"){result.run(result.term,[current],append:true)}
+                    if !result.running && result.hasNext && (!result.term.isEmpty || category != nil) {
+                        Button("下一页"){result.run(result.term,[current],append:true,category:category)}
                     }
                 } else if CatDevice.local(site.api) {
                     Text(CatDevice.authorized(site.api) ? "请在下方开启本站":"请在订阅管理中重新授权并更新。")
@@ -127,8 +145,9 @@ struct SingleStation:View {
         .task(id: live?.id) {
             guard let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api) else { result.stop(); return }
             if result.results.isEmpty || !result.failures.isEmpty || result.results.first?.site.id != live.id {
-                result.run(term, [live])
+                result.run(term, [live], category:category)
             }
+            if categories.isEmpty, let rows = try? await live.categories(), !Task.isCancelled { categories = rows }
         }
         .onChange(of: phase) { state in
             if state == .background { paused = true }
@@ -136,7 +155,7 @@ struct SingleStation:View {
                 paused = false
                 if let live, !CatDevice.local(live.api) || CatDevice.authorized(live.api),
                    result.results.isEmpty || !result.failures.isEmpty {
-                    result.run(result.term, [live])
+                    result.run(result.term, [live],category:category)
                 }
             }
         }

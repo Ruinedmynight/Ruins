@@ -1,5 +1,11 @@
 import java.util.List;
 public class Guide {
+    public String homeContent(boolean filter) {
+        return "{\"class\":[{\"type_id\":\"film\",\"type_name\":\"Films\"}]}";
+    }
+    public String categoryContent(String id, String page, boolean filter, java.util.Map<String,String> extra) {
+        return "{\"list\":[{\"vod_id\":\"" + id + page + "\",\"vod_name\":\"Demo\"}]}";
+    }
     public String homeVideoContent() {
         return "{\"list\":[{\"vod_name\":\"Ruins\",\"vod_id\":\"7\"}]}";
     }

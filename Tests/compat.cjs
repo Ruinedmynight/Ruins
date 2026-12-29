@@ -13,6 +13,8 @@ async function test(){
     assert.deepEqual((await call('search',{wd:''})).list,[])
     assert.equal((await call('search',{wd:' hello '})).list[0].vod_name,'hello')
     assert.equal((await call('search',{wd:'clip:blue_moon'})).list[0].vod_name,'blue moon')
+    assert.equal((await call('classes')).class[0].type_id,'film')
+    assert.equal((await call('category',{id:'film',pg:'4'})).list[0].vod_id,'film4')
     assert.equal((await call('home')).list[0].vod_name,'Ruins')
     assert.equal((await call('search',{wd:'测试'})).list[0].vod_name,'测试')
     assert.equal((await call('detail',{id:'9'})).list[0].vod_id,'9')
@@ -32,6 +34,19 @@ async function test(){
   assert.equal((await ruleCall('detail')).list[0].vod_id,'episode')
   assert.equal((await ruleCall('play')).url,host+'/episode.mp4')
   console.log('PASS: function-based drpy search, detail and lazy')
+  const jsSource="function homeContent(){return {class:[{type_name:'Demo',type_id:'d'}]}};function categoryContent(t,p){return [{vod_name:t,vod_id:p+1}]};function playerContent(){return ['HD','https://example.org/a.mp4']}"
+  const jsOp=async op=>JSON.parse(await run(jsSource,{op,id:'d',pg:'3'},{}))
+  assert.equal((await jsOp('classes')).class[0].type_id,'d')
+  assert.equal((await jsOp('category')).list[0].vod_id,4)
+  assert.equal((await jsOp('play')).url[1],host+'/a.mp4')
+  const categories="var rule={host:'https://example.org',class_name:'Films&Series',class_url:'film&tv',url:'/list/fyclass/fypage',一级:'json:list;name;cover;tag;link'}"
+  const channel=async op=>JSON.parse(await run(categories,{op,mode:'drpy',id:'film',pg:'2',base:host},{webkit:{messageHandlers:{ruinsFetch:{postMessage:async({url})=>{
+    assert.equal(url,host+'/list/film/2')
+    return {content:JSON.stringify({list:[{name:'News',link:'/n'}]})}
+  }}}}}))
+  assert.equal((await channel('classes')).class[1].type_id,'tv')
+  assert.equal((await channel('category')).list[0].vod_id,host+'/n')
+  console.log('PASS: Java, JS and drpy categories, pagination and JS quality arrays')
   const rule="var rule={host:'https://example.org',searchUrl:'/find?q=**&page=fypage',一级:'json:list;name;cover;tag;link',搜索:'*',二级:'*'}"
   const fake={webkit:{messageHandlers:{ruinsFetch:{postMessage:async({url})=>{
       assert.ok([host+'/find?q=%E6%B5%8B&page=3',host+'/film.mp4'].includes(url))

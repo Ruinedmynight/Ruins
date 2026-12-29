@@ -8,6 +8,7 @@ import SwiftUI
     @Published private(set) var hasNext = false
     private(set) var term = ""
     private(set) var count = 0
+    private var categoryID: String?
     private var page = 0
     private var worker: Task<Void, Never>?
     private var seen = Set<String>()
@@ -23,8 +24,10 @@ import SwiftUI
         running = false
     }
 
-    func run(_ query: String, _ sites: [BoxSite], append: Bool = false) {
+    func run(_ query: String, _ sites: [BoxSite], append: Bool = false, category: String? = nil) {
         stop()
+        if categoryID != category { results = []; seen.removeAll(); page = 0 }
+        categoryID = category
         var replacing = !append && query == term && sites.count == 1 && !results.isEmpty && results.allSatisfy { $0.site.id == sites.first?.id }
         if replacing { page = 0 }
         else if !append || query != term {
@@ -47,6 +50,7 @@ import SwiftUI
                     group.addTask {
                         do {
                             try Task.checkCancellation()
+                            if let category { return Batch(items: try await site.category(category,page:next)) }
                             if query.isEmpty && next == 1 { return Batch(items: try await site.browse()) }
                             return Batch(items: try await site.search(query, page: next))
                         } catch { return Batch(problem: site.name + " · " + error.localizedDescription) }

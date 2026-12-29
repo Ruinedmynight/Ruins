@@ -91,9 +91,9 @@ async function localJar() {
     p=stop
   }
   const {op,id,flag,wd,pg}=payload
-  const method=methods.get(({search:'searchContent',detail:'detailContent',play:'playerContent',home:'homeVideoContent'})[op])
+  const method=methods.get(({search:'searchContent',detail:'detailContent',play:'playerContent',home:'homeVideoContent',classes:'homeContent',category:'categoryContent'})[op])
   if(!method)fail("此 JAR 缺少兼容的 "+op+" 方法")
-  const args=op==='search'?[wd,false,pg]:op==='play'?[flag,id,[]]:op==='detail'?[method.desc.startsWith('(Ljava/util/List;')?[id]:id]:[]
+  const args=op==='classes'?[true]:op==='category'?[id,String(pg||1),false,{}]:op==='search'?[wd,false,pg]:op==='play'?[flag,id,[]]:op==='detail'?[method.desc.startsWith('(Ljava/util/List;')?[id]:id]:[]
   const locals=method.flags&8?args:[null,...args], stack=[]
   p=method.offset
   let budget=2000000,steps=0
@@ -232,12 +232,18 @@ async function drpy(){
   const rule=new Function('MOBILE_UA','PC_UA','UA',...Object.keys(helpers),code+'\n;return rule')('Mobile','Desktop','Mobile',...Object.values(helpers))
   const {op,id,wd,pg}=payload,host=rule.host||payload.base
   const url=x=>resolveURL(x,host)
-  const method={search:rule.搜索,home:rule.推荐,detail:rule.二级,play:rule.lazy}[op]
+  if(op==='classes'){
+    const ids=String(rule.class_url||'').split('&')
+    const rows=String(rule.class_name||'').split('&').map((type_name,i)=>({type_name,type_id:ids[i]}))
+    return {class:rows.filter(row=>row.type_name&&row.type_id)}
+  }
+  const categoryPath=String(rule.url||'').replaceAll('fyclass',encodeURIComponent(id||'')).replaceAll('fypage',pg||'1')
+  const method={category:rule.一级,search:rule.搜索,home:rule.推荐,detail:rule.二级,play:rule.lazy}[op]
   if(typeof method==='function'&&op!=='play'){
     const query=String(rule.searchUrl||'').replaceAll('**',encodeURIComponent(wd||'')).replaceAll('fypage',pg||'1')
-    const input=op==='search'?url(query):op==='home'?url(rule.homeUrl||host):id
-    const scope={...rule,...helpers,HOST:host,input,MY_PAGE:Number(pg||1),KEY:wd,orId:id}
-    const result=await method.call(scope,...(op==='search'?[wd,false,scope.MY_PAGE]:op==='detail'?[id]:[]))
+    const input=op==='category'&&categoryPath?url(categoryPath):op==='search'?url(query):op==='home'?url(rule.homeUrl||host):id
+    const scope={...rule,...helpers,HOST:host,input,MY_PAGE:Number(pg||1),KEY:wd,orId:id,MY_CATE:id}
+    const result=await method.call(scope,...(op==='category'?[id,scope.MY_PAGE,false,{}]:op==='search'?[wd,false,scope.MY_PAGE]:op==='detail'?[id]:[]))
     if(typeof result==='string')return JSON.parse(result)
     if(Array.isArray(result))return {list:result}
     return result?.vod_id?{list:[result]}:result
@@ -248,12 +254,13 @@ async function drpy(){
       const fn=typeof rule.lazy==='function'?rule.lazy:new execute('input','request','req','pdfh','pd','rule','HOST',String(rule.lazy).replace(/^js:/,'')+'\n;return input')
       const output=typeof rule.lazy==='function'?await fn.call({...rule,...helpers,input:id,HOST:host},payload.flag,id,[]):await fn.call(rule,id,request,req,pdfh,pd,rule,host)
       if(typeof output==='string')return {url:url(output),parse:0}
+      if(Array.isArray(output?.url))return output
       if(output?.url)return {...output,url:url(output.url)}
       throw Error('lazy 未返回地址')
     }
     return {url:url(id),parse:rule.play_parse?1:0}
   }
-  const path=op==='detail'?id:op==='search'?rule.searchUrl:rule.homeUrl||host
+  const path=op==='category'?categoryPath:op==='detail'?id:op==='search'?rule.searchUrl:rule.homeUrl||host
   if(!path||path.startsWith('js:'))throw Error('缺少可用的规则网址')
   const [target,httpMethod]=path.split(';')
   const expand=s=>s.replaceAll('**',encodeURIComponent(wd||'')).replaceAll('fypage',pg||'1')
@@ -284,13 +291,13 @@ async function drpy(){
     }
     return {list:[{vod_id:id,vod_name:pdfh(doc,r.title?.split(';')[0])||doc.title||rule.title||'详情',vod_pic:abs(pdfh(doc,r.img)),vod_content:pdfh(doc,r.content),vod_play_from:labels.join('$$$'),vod_play_url:lines.join('$$$')}]}
   }
-  let spec=op==='search'?rule.搜索:rule.推荐
+  let spec=op==='category'?rule.一级:op==='search'?rule.搜索:rule.推荐
   if(!spec||spec==='*')spec=rule.一级
   if(typeof spec==='string'&&spec.startsWith('js:')){
     const Async=Object.getPrototypeOf(async function(){}).constructor
-    const run=new Async('input','html','KEY','MY_PAGE','HOST','request','req','pdfa','pdfh','pd','rule',
+    const run=new Async('input','html','KEY','MY_PAGE','MY_CATE','HOST','request','req','pdfa','pdfh','pd','rule',
       'let VODS=[];function setResult(rows){VODS=rows};\n'+spec.slice(3)+'\n;return VODS')
-    const data=await run(page,raw,wd,Number(pg||1),host,request,req,pdfa,pdfh,pd,rule)
+    const data=await run(page,raw,wd,Number(pg||1),id,host,request,req,pdfa,pdfh,pd,rule)
     if(!Array.isArray(data))return data
     return {list:data.slice(0,200).map(row=>({...row,vod_name:row.vod_name||row.title,vod_id:row.vod_id||abs(row.url),vod_pic:row.vod_pic||abs(row.pic_url||row.img),vod_remarks:row.vod_remarks||row.desc}))}
   }
@@ -319,6 +326,8 @@ const run = new Function('req','request','__jsEvalReturn','payload','pdfa','pdfh
   '"use strict"; let client; const module={exports:{}};const exports=module.exports;\n'+code+
   '\n;return client || (Object.keys(module.exports).length?module.exports:{'+
   'init:typeof init=="function"?init:null,home:typeof home=="function"?home:null,homeVod:typeof homeVod=="function"?homeVod:null,'+
+  'category:typeof category=="function"?category:null,homeContent:typeof homeContent=="function"?homeContent:null,categoryContent:typeof categoryContent=="function"?categoryContent:null,'+
+  'homeVideoContent:typeof homeVideoContent=="function"?homeVideoContent:null,searchContent:typeof searchContent=="function"?searchContent:null,detailContent:typeof detailContent=="function"?detailContent:null,playerContent:typeof playerContent=="function"?playerContent:null,'+
   'search:typeof search=="function"?search:null,detail:typeof detail=="function"?detail:null,play:typeof play=="function"?play:null});')
 const obj=run(req,request,__jsEvalReturn,payload,pdfa,pdfh,pd,(base,path)=>resolveURL(path,base))
 let spider=await ((client||obj).default||client||obj)
@@ -330,18 +339,18 @@ if(spider.init) {
 }
 if(typeof spider.__jsEvalReturn==='function')spider=await spider.__jsEvalReturn()
 spider=spider.default||spider
-const alias={home:'homeVideoContent',search:'searchContent',play:'playerContent',detail:'detailContent'}[payload.op]
-const fn=(payload.op==='home' ? spider.homeVod||spider.homeVideo||spider.home : spider[payload.op])||spider[alias]||spider[{home:'homeContent',search:'searchVod',detail:'detailVod',play:'player'}[payload.op]]
+const alias={classes:'home',category:'categoryContent',home:'homeVideoContent',search:'searchContent',play:'playerContent',detail:'detailContent'}[payload.op]
+const fn=(payload.op==='home' ? spider.homeVod||spider.homeVideo||spider.home : spider[payload.op])||spider[alias]||spider[{classes:'homeContent',home:'homeContent',search:'searchVod',detail:'detailVod',play:'player'}[payload.op]]
 if(!fn){
   if(payload.op==='play' && /^https?:\/\//i.test(payload.id)) return JSON.stringify({url:payload.id,parse:0})
   throw Error('缺少接口 '+payload.op)
 }
-const args=payload.op==='search'?[payload.wd,false,Number(payload.pg)]:
+const args=payload.op==='category'?[payload.id,Number(payload.pg||1),false,{}]:payload.op==='search'?[payload.wd,false,Number(payload.pg)]:
            payload.op==='detail'?[payload.id]:
            payload.op==='play'?[payload.flag,payload.id,[]]:[true]
 if(payload.op==='detail'&&fn===spider.detailContent)args[0]=[payload.id]
 let value=await fn.apply(spider,args)
 if(payload.op==='play'&&typeof value==='string'&&/^https?:/.test(value))value={url:value,parse:0}
-if(Array.isArray(value))value={list:value}
+if(Array.isArray(value))value=payload.op==='play'?{url:value}:payload.op==='classes'?{class:value}:{list:value}
 if(value?.vod_id&&!value.list)value={list:[value]}
 return typeof value==='string'?value:JSON.stringify(value)

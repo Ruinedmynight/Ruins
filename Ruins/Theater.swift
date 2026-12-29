@@ -3,6 +3,7 @@ import SwiftUI
 struct EpisodePrompt:View {
     let clock:PlaybackClock
     let intro:Int
+    let outro:Int
     let auto:Bool
     let next:Film?
     let hide:()->Void
@@ -16,6 +17,9 @@ struct EpisodePrompt:View {
                     Spacer()
                     if intro>0 && clock.duration>Double(intro+45) && clock.value>1 && clock.value<Double(intro) {
                         Button {clock.jump?(Double(intro))} label:{Label("跳过片头",systemImage:"forward.end.fill")}
+                            .font(.subheadline.bold()).padding(12).background(.ultraThinMaterial,in:Capsule())
+                    } else if let next, outro > 0, clock.duration > Double(intro+outro+45), left > 0, left <= Double(outro), (!auto || left > 15) {
+                        Button { play(next) } label: { Label("跳过片尾",systemImage:"forward.end.fill") }
                             .font(.subheadline.bold()).padding(12).background(.ultraThinMaterial,in:Capsule())
                     } else if let next,auto,clock.duration>45,left>0,left<=15 {
                         HStack(spacing:12) {
@@ -163,6 +167,7 @@ extension Screening {
                 if !webpage {
                     let options=BoxSite.playbackOptions(data,base:site.api)
                     pageLinks=options.0
+                    qualityNames = Dictionary(uniqueKeysWithValues: BoxSite.playbackChoices(data,base:site.api).map { ($0.url,$0.name) })
                     streamHeaders=options.1
                 }
             } else {

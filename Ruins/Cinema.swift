@@ -5,6 +5,8 @@ final class PlaybackClock:ObservableObject {
     var value=0.0 {didSet{repeatSegment()}}
     var duration=0.0
     var jump:((Double)->Void)?
+    @Published var requestedStep = 0
+    func episode(_ step:Int) { requestedStep = step }
     @Published var failed=false
     @Published var pointA:Double?
     @Published var pointB:Double?
@@ -102,6 +104,7 @@ final class Session {
             item=AVPlayerItem(asset:adapter.asset())
         } else {item=AVPlayerItem(url:url)}
         gestures.attach(vc.view)
+        gestures.episode = { [weak self] step in self?.position?.episode(step) }
         gestures.jump={ [weak self] seconds in
             guard let p=self?.player,let length=p.currentItem?.duration.seconds,length.isFinite,p.currentTime().seconds.isFinite else {return}
             p.seek(to:CMTime(seconds:min(length,max(0,p.currentTime().seconds+seconds)),preferredTimescale:600))
@@ -233,6 +236,10 @@ struct Screening: View {
     @State var phase=""
     @State var reason=""
     @State var pageLinks=[URL]()
+    @State var qualityNames=[URL:String]()
+    @State private var stopAfterEpisode = false
+    @AppStorage("outroSeconds") var outroSeconds = 0
+    @AppStorage("player.swipeEpisodes") private var swipeEpisodes = false
     @State var streamHeaders=[String:String]()
     @AppStorage("introSeconds") var introSeconds=0
     @State var hiddenPrompt=false
@@ -275,18 +282,21 @@ struct Screening: View {
             hiddenPrompt = false
         }
         current = next
-        route = line
+        if !resume, let previous = route, let matches = item.routes?.filter({ $0.name == previous.name }), matches.count == 1 {
+            route = matches.first
+        } else { route = line }
         revision += 1
         resolved = nil
         streamHeaders.removeAll()
         pageLinks.removeAll()
+        qualityNames.removeAll()
         reason = ""
         clock.failed = false
     }
 
     private func choose(_ url: URL) {
         var copy = current ?? start
-        copy.position = max(0, clock.value)
+        if clock.value.isFinite && clock.value > 0 { copy.position = clock.value }
         current = copy
         resolved = url
         clock.failed = false
@@ -306,15 +316,22 @@ struct Screening: View {
         }
     }
 
-    private var options: some View {
-        Menu {
-            if pageLinks.count > 1 {
-                Menu("画质") {
-                    ForEach(pageLinks.indices, id: \.self) { i in
-                        Button("视频 \(i + 1) · \(pageLinks[i].pathExtension.uppercased())") { choose(pageLinks[i]) }
-                    }
+    private var qualityMenu: some View {
+        Menu("画质") {
+            ForEach(pageLinks.indices, id:\.self) { i in
+                let url = pageLinks[i]
+                let name = qualityNames[url] ?? ""
+                let fallback = "视频 \(i+1)" + (url.pathExtension.isEmpty ? "" : " · " + url.pathExtension.uppercased())
+                Button { attempted.removeAll(); choose(url) } label: {
+                    Label(name.isEmpty ? fallback : name,systemImage:resolved == url ? "checkmark" : "play")
                 }
             }
+        }
+    }
+
+    private var options: some View {
+        Menu {
+            if pageLinks.count > 1 { qualityMenu }
             Picker("播放内核", selection: $mode) {
                 Text("自动").tag(0)
                 Text("系统").tag(1)
@@ -327,11 +344,20 @@ struct Screening: View {
                 Text("关闭").tag(0)
                 ForEach([30, 60, 90, 120], id: \.self) { Text("\($0) 秒").tag($0) }
             }
+            Picker("片尾跳过按钮",selection:$outroSeconds) {
+                Text("关闭").tag(0)
+                ForEach([30,60,90,120,180],id:\.self) { Text("\($0) 秒").tag($0) }
+            }
+            Toggle("上下滑动切集",isOn:$swipeEpisodes)
             Menu("定时停止") {
-                ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                    Button("\(minutes) 分钟") { stopAt = Date().addingTimeInterval(Double(minutes * 60)) }
+                Button(stopAfterEpisode ? "取消本集播完停止" : "本集播完停止") {
+                    stopAt = nil
+                    stopAfterEpisode.toggle()
                 }
-                Button("取消定时") { stopAt = nil }
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) 分钟") { stopAfterEpisode = false; stopAt = Date().addingTimeInterval(Double(minutes * 60)) }
+                }
+                Button("取消定时") { stopAt = nil; stopAfterEpisode = false }
             }
             Menu("字幕与弹幕") {
                 Toggle("显示弹幕", isOn: $chat)
@@ -340,14 +366,14 @@ struct Screening: View {
                 Button("延后半秒") { offset += 0.5 }
                 Button("重置延迟（\(offset, specifier: "%.1f") 秒）") { offset = 0 }
             }
-        } label: { Label("更多", systemImage: stopAt == nil ? "ellipsis.circle" : "moon.zzz") }
+        } label: { Label("更多", systemImage: stopAt == nil && !stopAfterEpisode ? "ellipsis.circle" : "moon.zzz") }
     }
 
     @ViewBuilder private var lines: some View {
         if let choices = film.routes, choices.count > 1 {
             Menu {
                 ForEach(choices) { link in
-                    Button { switchTo(current ?? start, line: link, resume: true) } label: {
+                    Button { attempted.removeAll(); switchTo(current ?? start, line: link, resume: true) } label: {
                         Label(link.name, systemImage: link.id == selectedAddress ? "checkmark" : "play")
                     }
                 }
@@ -413,7 +439,9 @@ struct Screening: View {
     }
 
     private func advance(_ id: UUID) {
-        if autoNext, id == film.id, let next = adjacent(1) { switchTo(next) }
+        guard id == film.id else { return }
+        if stopAfterEpisode { dismiss(); return }
+        if autoNext, let next = adjacent(1) { switchTo(next) }
     }
 
     private var stage: some View {
@@ -424,13 +452,13 @@ struct Screening: View {
                     Text("无法播放").font(.headline)
                     Text(reason).font(.footnote).lineLimit(3)
                     HStack {
-                        Button("重试") { switchTo(current ?? start, line: route, resume: true) }
+                        Button("重试") { attempted.removeAll(); switchTo(current ?? start, line: route, resume: true) }
                         lines
                         Button(compatibility ? "用系统播放" : "用 mpv 播放") { mode = compatibility ? 1 : 2 }
                     }.buttonStyle(.bordered)
                 }.padding().frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
             } else if clock.pointB == nil && !hiddenPrompt && (activeAction == nil || resolved != nil) {
-                EpisodePrompt(clock: clock, intro: introSeconds, auto: autoNext, next: adjacent(1),
+                EpisodePrompt(clock: clock, intro: introSeconds, outro: outroSeconds, auto: autoNext, next: stopAfterEpisode ? nil : adjacent(1),
                               hide: { hiddenPrompt = true }, play: { switchTo($0) })
             }
             if immersive && locked { Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture {} }
@@ -570,6 +598,11 @@ struct Screening: View {
             } catch {}
         }
         .onChange(of: mode) { _ in attempted.removeAll(); switchTo(current ?? start, line: route, resume: true) }
+        .onChange(of: clock.requestedStep) { step in
+            guard step != 0 else { return }
+            clock.requestedStep = 0
+            if !locked, swipeEpisodes, let row = adjacent(step) { switchTo(row) }
+        }
         .onChange(of: clock.failed) { if $0 { recover() } }
         .onAppear {
             let audio = AVAudioSession.sharedInstance()

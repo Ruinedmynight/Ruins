@@ -56,7 +56,32 @@ let boxData=Data(#"{"list":[{"vod_id":12,"vod_name":"群岛","vod_play_from":"�
 let hits=try BoxHit.decode(boxData,site:config.sites[0])
 let films=hits[0].films(hits[0].lines[0])
 precondition(films.count==2 && films[1].episode==2 && films[0].routes?.count==2 && films[1].routes?.last?.url.lastPathComponent=="d.mp4")
+let seasonFixture = Data(#"""
+{"data":{"vod_list":[{"vod_id":"show","vod_name":"Demo","vod_play_list":[
+ {"player_info":{"from":"a","show":"Primary"},"urls":[{"name":"第1季第2集","url":"a/2.mp4"},{"name":"S02E02","url":"a/202.mp4"}]},
+ {"name":"Backup","episodes":[{"title":"S02E02","src":"/b202.mp4"},{"title":"EP02","src":"/b2.mp4"}]},
+ {"name":"Ambiguous","urls":[{"name":"2","url":"/x.mp4"},{"name":"第02集","url":"/y.mp4"}]}
+]}]}}
+"""#.utf8)
+let show = try BoxHit.decode(seasonFixture,site:config.sites[0])[0]
+precondition(show.lines.count == 3 && show.lines[0].name == "Primary")
+let seasonRows = show.films(show.lines[0])
+precondition(seasonRows.count == 2 && seasonRows[0].season == 1 && seasonRows[1].season == 2)
+precondition(seasonRows[0].episode == 2 && seasonRows[1].episode == 2)
+precondition(seasonRows[0].routes?.count == 2 && seasonRows[0].routes?.last?.url.lastPathComponent == "b2.mp4")
+precondition(seasonRows[1].routes?.last?.url.lastPathComponent == "b202.mp4")
+precondition(EpisodeNumber.parse("第123集")?.episode == 123 && EpisodeNumber.parse("4K") == nil)
+let choices = BoxSite.playbackChoices(Data(#"{"data":{"url":["蓝光","/video.mp4",{"quality":"HD","src":"./low.mp4"},"/video.mp4","file:///tmp/unsupported"]}}"#.utf8),base:base)
+precondition(choices.map { $0.name } == ["蓝光","HD"] && choices[1].url.path == "/dav/low.mp4")
+let barePlayback = try BoxSite.playback(Data("https://example.org/direct.mp4".utf8),base:base)
+precondition(barePlayback.0.lastPathComponent == "direct.mp4" && !barePlayback.1)
+print("PASS: structured playlist, season-aware route matching and quality names")
 let boxXML=Data(#"<rss><list><video><id>5</id><name>Ruins</name><dl><dd flag="HD"><![CDATA[正片$https://example.org/file.mp4]]></dd></dl></video></list></rss>"#.utf8)
+let xmlCategories = BoxXML()
+let xmlParser = XMLParser(data: Data(#"<rss><class><ty id="1">电影</ty><ty id="1">重复</ty><ty id="2"><![CDATA[剧集]]></ty></class></rss>"#.utf8))
+xmlParser.delegate = xmlCategories
+let xmlParsed = xmlParser.parse()
+precondition(xmlParsed && xmlCategories.categories.map(\.name) == ["电影","剧集"])
 let xmlHits=try BoxHit.decode(boxXML,site:config.sites[1])
 precondition(xmlHits[0].lines[0].episodes[0].url.lastPathComponent=="file.mp4")
 let subs=try SubFile.parse(Data(#"{"data":[{"attributes":{"language":"zh-cn","files":[{"file_id":16,"file_name":"群岛.S01E02.srt"}],"feature_details":{"parent_title":"群岛","episode_number":2,"season_number":1}}}]}"#.utf8))

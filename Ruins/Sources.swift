@@ -128,6 +128,9 @@ struct Preferences: View {
     @AppStorage("speed") private var speed = 1.0
     @AppStorage("chat") private var chat = true
     @AppStorage("player.thinProgress") private var thinProgress = true
+    @AppStorage("player.swipeEpisodes") private var swipeEpisodes = false
+    @AppStorage("player.seekStep") private var step = 10
+    @AppStorage("outroSeconds") private var outro = 0
     @AppStorage("autoNext") private var next = false
     @AppStorage("tryRoutes") private var retry = false
     var body: some View {
@@ -154,6 +157,14 @@ struct Preferences: View {
                 }
                 Toggle("沉浸模式细进度条",isOn:$thinProgress)
                 Toggle("自动连播", isOn: $next)
+                Toggle("上下滑动切集",isOn:$swipeEpisodes)
+                Picker("双击快进或快退",selection:$step) {
+                    ForEach([5,10,15,30],id:\.self) { Text("\($0) 秒").tag($0) }
+                }
+                Picker("片尾跳过按钮",selection:$outro) {
+                    Text("关闭").tag(0)
+                    ForEach([30,60,90,120,180],id:\.self) { Text("剩余 \($0) 秒").tag($0) }
+                }
                 Toggle("失败时切换线路", isOn: $retry)
                 Toggle("显示弹幕", isOn: $chat)
             }

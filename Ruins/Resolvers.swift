@@ -175,17 +175,38 @@ extension BoxSite {
         throw Issue("JS 站点仅在 iOS 客户端运行。")
         #endif
     }
-    static func playbackOptions(_ data:Data,base:URL)->([URL],[String:String]) {
-        guard let dict=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {return ([],[:])}
-        let root=(dict["data"] as? [String:Any]) ?? dict
-        let value:Any?=root["url"] ?? root["urls"] ?? root["play_url"] ?? root["playUrl"]
-        let rows:[Any]=(value as? [Any]) ?? value.map{[$0]} ?? []
-        let urls=rows.compactMap { v -> URL? in
-            let entry=v as? [String:Any]
-            let raw=BoxHit.str(entry?["url"] ?? entry?["src"] ?? v)
-            guard raw.hasPrefix("http") || raw.hasPrefix("/") else {return nil}
-            return BoxHit.link(raw,base:base)
+    static func playbackChoices(_ data: Data, base: URL) -> [(url:URL, name:String)] {
+        let object = try? JSONSerialization.jsonObject(with:data,options:.fragmentsAllowed)
+        let dict = object as? [String:Any]
+        let root = (dict?["data"] as? [String:Any]) ?? dict
+        let alternate = root?["play_url"] ?? root?["playUrl"]
+        let value: Any? = root?["url"] ?? root?["urls"] ?? alternate ?? dict?["data"]
+        let fallback: Any = object ?? String(decoding:data,as:UTF8.self)
+        let raw = value ?? fallback
+        let rows = (raw as? [Any]) ?? [raw]
+        var pending = ""
+        var result = [(url:URL,name:String)]()
+        var seen = Set<URL>()
+        for row in rows.prefix(128) {
+            let entry = row as? [String:Any]
+            let address = BoxHit.str(entry?["url"] ?? entry?["src"] ?? row)
+            let lower = address.lowercased()
+            guard lower.hasPrefix("https://") || lower.hasPrefix("http://") || address.hasPrefix("/") || address.hasPrefix(".") else {
+                pending = row is String && !address.contains("/") && address.count <= 48 ? address : ""
+                continue
+            }
+            let title = BoxHit.str(entry?["name"] ?? entry?["quality"] ?? entry?["label"])
+            let name = title.isEmpty ? pending : String(title.prefix(48))
+            pending = ""
+            guard let url = BoxHit.link(address,base:base), seen.insert(url).inserted else { continue }
+            result.append((url,name))
         }
+        return result
+    }
+    static func playbackOptions(_ data:Data,base:URL)->([URL],[String:String]) {
+        let urls = playbackChoices(data,base:base).map { $0.url }
+        guard let dict=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {return (urls,[:])}
+        let root=(dict["data"] as? [String:Any]) ?? dict
         var headers=[String:String]()
         let values=root["header"] ?? root["headers"] ?? dict["header"] ?? dict["headers"]
         var fields=values as? [String:Any]
@@ -202,14 +223,10 @@ extension BoxSite {
         return (urls,headers)
     }
     static func playback(_ data:Data,base:URL) throws -> (URL,Bool) {
-        let text=String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
         let object=try? JSONSerialization.jsonObject(with:data,options:.fragmentsAllowed)
         let root=object as? [String:Any]
         let nested=root?["data"] as? [String:Any]
-        let candidate=root?["url"] ?? nested?["url"] ?? (root?["data"] as? String)
-        let urls=playbackOptions(data,base:base).0.map(\.absoluteString)
-        let raw=urls.first ?? BoxHit.str(candidate ?? (object as? String) ?? text)
-        guard (raw.hasPrefix("http") || raw.hasPrefix("/") || raw.hasPrefix(".")),let u=BoxHit.link(raw,base:base) else {throw Issue("未取得可播放的视频或网页地址。")}
+        guard let u = playbackChoices(data,base:base).first?.url else {throw Issue("未取得可播放的视频或网页地址。")}
         return (u,BoxHit.str(root?["parse"] ?? nested?["parse"])=="1" || ["htm","html","php","aspx"].contains(u.pathExtension.lowercased()))
     }
 }

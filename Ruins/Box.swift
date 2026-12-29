@@ -42,15 +42,65 @@ struct BoxSite:Identifiable,Codable,Hashable {
         if name.contains("直播") || name.contains("影视") {return 1}
         return name.contains("4K") ? 3:2
     }
+    struct Category: Identifiable {
+        let id: String
+        let name: String
+    }
+    func categories() async throws -> [Category] {
+        guard !utility, engine != "JAR" else { return [] }
+        let data: Data
+        if plugin == nil || plugin == "cms" {
+            data = try await BoxFeed.get(endpoint(type == 4 ? [:] : ["ac":"list"]))
+        } else { data = try await rpc("classes") }
+        if String(decoding:data.prefix(80),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}"))).hasPrefix("<") {
+            let delegate = BoxXML()
+            let parser = XMLParser(data:data)
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = delegate
+            guard parser.parse() else { throw Issue("XML 分类格式无效。") }
+            return delegate.categories
+        }
+        let object = try JSONSerialization.jsonObject(with:data,options:[.json5Allowed])
+        let root = object as? [String:Any]
+        let nested = root?["data"] as? [String:Any]
+        let value: Any = root?["class"] ?? nested?["class"] ?? root?["categories"] ?? object
+        guard let rows = value as? [[String:Any]] else { return [] }
+        var seen = Set<String>()
+        return rows.prefix(100).compactMap { row in
+            let id = BoxHit.str(row["type_id"] ?? row["id"])
+            let title = BoxHit.str(row["type_name"] ?? row["name"])
+            guard !id.isEmpty, !title.isEmpty, seen.insert(id).inserted else { return nil }
+            return Category(id:id,name:title)
+        }
+    }
+    func category(_ id:String, page:Int) async throws -> [BoxHit] {
+        if plugin == nil || plugin == "cms" {
+            let xml = type == 0 || (plugin == "cms" && api.path.lowercased().contains("xml"))
+            return try await fetch(["ac":xml ? "videolist":"detail","t":id,"pg":String(page)])
+        }
+        let data = try await rpc("category",pg:String(page),id:id)
+        return try BoxHit.decode(data,site:self)
+    }
     func browse() async throws->[BoxHit] {
         do {
             let rows=try await search("",page:1)
             if !rows.isEmpty {return rows}
         } catch {
-            if plugin != "cat" || utility {throw error}
+            try Task.checkCancellation()
+            if plugin != "cat" || utility {
+                if let channels = try? await categories(), let first = channels.first {
+                    return try await category(first.id,page:1)
+                }
+                throw error
+            }
         }
         try Task.checkCancellation()
-        guard plugin=="cat",!utility else {return []}
+        guard plugin=="cat",!utility else {
+            if let channels = try? await categories(), let first = channels.first {
+                return try await category(first.id,page:1)
+            }
+            return []
+        }
         let keyword=name.contains("动漫") ? "海贼王":name.contains("短剧") ? "总裁":"中国"
         let fallback = try await search(keyword,page:1)
         if fallback.isEmpty { await expireSession() }
@@ -66,10 +116,25 @@ struct BoxSite:Identifiable,Codable,Hashable {
     func details(_ hit:BoxHit) async throws->BoxHit {
         if !hit.lines.isEmpty {return hit}
         if hit.key.isEmpty {throw Issue("该条目没有详情编号。")}
-        var rows=try await fetch(["ac":type==0 || plugin=="cms" && api.path.contains("xml") ? "videolist":"detail","ids":hit.key])
-        if type==4 && rows.isEmpty {rows=try await fetch(["ids":hit.key])}
+        let xml = type == 0 || (plugin == "cms" && api.path.lowercased().contains("xml"))
+        var rows: [BoxHit]
+        do {
+            rows = try await fetch(["ac":xml ? "videolist":"detail","ids":hit.key])
+        } catch {
+            guard type == 4 && plugin == nil && !(error is URLError) else { throw error }
+            rows = []
+        }
+        if type == 4 && plugin == nil && !rows.contains(where: { !$0.lines.isEmpty }) {
+            try Task.checkCancellation()
+            rows=try await fetch(["ids":hit.key])
+        }
         guard let row=rows.first(where:{$0.key==hit.key}) ?? (rows.count==1 ? rows.first:nil),!row.lines.isEmpty else {
             throw Issue("该条目未返回剧集，可能是目录或需要登录的资源。请改选其他条目。")
+        }
+        if row.title == "影片详情" {
+            return BoxHit(site:self,key:hit.key,title:hit.title,poster:row.poster ?? hit.poster,
+                          note:row.note.isEmpty ? hit.note : row.note,year:row.year.isEmpty ? hit.year : row.year,
+                          info:row.info.isEmpty ? hit.info : row.info,lines:row.lines,score:row.score)
         }
         return row
     }
@@ -117,7 +182,7 @@ struct BoxFeed:Identifiable,Codable {
             if let obj=row["ext"],JSONSerialization.isValidJSONObject(obj),let bytes=try? JSONSerialization.data(withJSONObject:obj,options:[.sortedKeys]) {ext=String(decoding:bytes,as:UTF8.self)}
             let plugin:String?,api:URL
             var archive:URL?
-            if root["video"] != nil && raw.contains("/spider/") {
+            if (root["video"] != nil || base.lastPathComponent == "config") && raw.contains("/spider/") {
                 guard let u=BoxHit.link(raw,base:base),u.host==base.host,u.scheme==base.scheme,u.port==base.port else {continue}
                 api=u;plugin="cat"
             } else if type==3 || type==10 {
@@ -155,6 +220,19 @@ struct PlayLink:Codable,Identifiable {
     var action:MediaAction?
     var id:String {url.absoluteString}
 }
+struct EpisodeNumber: Hashable {
+    let season: Int
+    let episode: Int
+    private static let pattern = try! NSRegularExpression(
+        pattern: #"(?i)^\s*(?:(?:S|第)\s*([0-9]{1,3})(?=\s*(?:季|[-._ ]*E))\s*季?\s*[-._ ]*)?(?:EP?|第)?\s*([0-9]{1,5})\s*(?:集|话|期)?\s*$"#)
+    static func parse(_ text:String) -> EpisodeNumber? {
+        guard let match = pattern.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),
+              let group = Range(match.range(at:2),in:text), let n = Int(text[group]) else { return nil }
+        let season = Range(match.range(at:1),in:text).flatMap { Int(text[$0]) } ?? 1
+        return EpisodeNumber(season:season,episode:n)
+    }
+}
+
 struct BoxEpisode:Identifiable {
     let name:String
     let url:URL
@@ -199,13 +277,15 @@ struct BoxHit:Identifiable {
         var output=[BoxLine]()
         for (i,line) in paths.components(separatedBy:"$$$").prefix(50).enumerated() {
             var episodes=[BoxEpisode](),seen=Set<String>()
-            for part in line.components(separatedBy:"#").prefix(1500) {
+            for token in line.components(separatedBy:"#").prefix(1500) {
+                let part = str(token)
                 let pair=part.split(separator:"$",maxSplits:1,omittingEmptySubsequences:false)
-                let plain=part.hasPrefix("http")
+                let plain=part.lowercased().hasPrefix("https://") || part.lowercased().hasPrefix("http://") || part.hasPrefix("/") || part.hasPrefix("./") || part.hasPrefix("../")
                 let raw=plain ? part:str(pair.last.map(String.init))
                 guard !raw.isEmpty else {continue}
                 let label=i<labels.count ? labels[i]:""
-                let direct=raw.hasPrefix("http") || raw.hasPrefix("/") || raw.hasPrefix(".")
+                let direct=raw.lowercased().hasPrefix("http") || raw.hasPrefix("/") || raw.hasPrefix(".") ||
+                    (site?.type != 4 && ["m3u8","mp4","mkv","webm","flv","mov","ts"].contains(URLComponents(string:raw)?.path.components(separatedBy:".").last?.lowercased() ?? ""))
                 let linkURL=direct ? link(raw,base:base):nil
                 let usePlugin=(site?.plugin != nil && site?.plugin != "cms") || (site?.type==4 && !direct)
                 let action:MediaAction?,u:URL
@@ -218,10 +298,45 @@ struct BoxHit:Identifiable {
                     action=["html","htm","php","aspx","jsp"].contains(u.pathExtension.lowercased()) ? MediaAction(site:nil,flag:label,raw:u.absoluteString,web:true):nil
                 } else {continue}
                 guard seen.insert(u.absoluteString).inserted else {continue}
-                let title=(!plain && pair.count==2) ? String(pair[0]):""
+                let title=(!plain && pair.count==2) ? str(String(pair[0])):""
                 episodes.append(BoxEpisode(name:title.isEmpty ? "正片":title,url:u,action:action))
             }
             if !episodes.isEmpty {output.append(BoxLine(id:i,name:i<labels.count && !labels[i].isEmpty ? labels[i]:"线路 \(i+1)",episodes:episodes))}
+        }
+        return output
+    }
+    static func linesForRow(_ row:[String:Any],site:BoxSite) -> [BoxLine] {
+        let source = row["vod_play_from"] ?? row["play_from"]
+        let value = row["vod_play_url"] ?? row["play_url"]
+        let paths = (value as? [String])?.joined(separator:"$$$") ?? str(value)
+        let flags = (source as? [String])?.joined(separator:"$$$") ?? str(source)
+        let standard = parseLines(flags,paths,base:site.api,site:site)
+        if !standard.isEmpty { return standard }
+        let groups = (row["vod_play_list"] ?? row["play_list"] ?? value) as? [[String:Any]] ?? []
+        var output = [BoxLine]()
+        for (i,group) in groups.prefix(50).enumerated() {
+            let player = group["player_info"] as? [String:Any]
+            let flag = str(group["from"] ?? player?["from"] ?? group["name"])
+            let label = str(player?["show"] ?? group["name"] ?? group["from"])
+            let items = group["urls"] ?? group["episodes"] ?? group["url"]
+            var episodes = [BoxEpisode]()
+            var seen = Set<String>()
+            for entry in ((items as? [Any]) ?? [str(items)]).prefix(1500) {
+                let obj = entry as? [String:Any]
+                let path = str(obj?["url"] ?? obj?["src"] ?? entry)
+                guard !path.isEmpty else { continue }
+                let title = str(obj?["name"] ?? obj?["title"])
+                let part = title.isEmpty ? path : title + "$" + path
+                for ep in parseLines(flag,part,base:site.api,site:site).first?.episodes ?? [] {
+                    if seen.insert(ep.id).inserted { episodes.append(ep) }
+                    if episodes.count >= 1500 { break }
+                }
+                if episodes.count >= 1500 { break }
+            }
+            if !episodes.isEmpty {
+                let display = label.isEmpty ? (flag.isEmpty ? "线路 \(i+1)" : flag) : label
+                output.append(BoxLine(id:i,name:display,episodes:episodes))
+            }
         }
         return output
     }
@@ -237,10 +352,10 @@ struct BoxHit:Identifiable {
             if let text=obj as? String {obj=try JSONSerialization.jsonObject(with:Data(text.utf8))}
             let dict=obj as? [String:Any]
             let nested=dict?["data"] as? [String:Any]
-            let items=dict?["list"] ?? nested?["list"] ?? nested?["items"]
-            let value=items ?? dict?["items"] ?? dict?["data"] ?? obj
+            let items=dict?["list"] ?? nested?["list"] ?? nested?["items"] ?? nested?["vod_list"]
+            let value=items ?? dict?["items"] ?? dict?["vod_list"] ?? dict?["data"] ?? obj
             if let list=value as? [[String:Any]] {rows=list}
-            else if let item=value as? [String:Any],item["vod_id"] != nil || item["id"] != nil || (fallbackID != nil && item["vod_play_url"] != nil) {rows=[item]}
+            else if let item=value as? [String:Any],item["vod_id"] != nil || item["id"] != nil || (fallbackID != nil && (item["vod_play_url"] != nil || item["play_url"] != nil || item["vod_play_list"] != nil || item["play_list"] != nil)) {rows=[item]}
             else {throw Issue("没有找到视频列表")}
         }
         var seen=Set<String>()
@@ -250,23 +365,40 @@ struct BoxHit:Identifiable {
             let name=str(row["vod_name"] ?? row["name"] ?? row["title"])
             let title=name.isEmpty && fallbackID != nil ? "影片详情":name
             guard !key.isEmpty,!title.isEmpty,seen.insert(key).inserted else {return nil}
-            let lines=parseLines(str(row["vod_play_from"]),str(row["vod_play_url"] ?? row["play_url"]),base:site.api,site:site)
+            let lines=linesForRow(row,site:site)
             let summary=str(row["vod_content"]).replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression)
             return BoxHit(site:site,key:key,title:title,poster:link(str(row["vod_pic"] ?? row["pic"] ?? row["poster"]),base:site.api),note:str(row["vod_remarks"]),year:str(row["vod_year"]),info:summary,lines:lines,score:str(row["vod_score"] ?? row["rating"]))
         }
     }
+    private static func routeKey(_ text:String) -> String {
+        if let n = EpisodeNumber.parse(text) { return "number:\(n.season):\(n.episode)" }
+        return "title:" + text.lowercased()
+    }
     func films(_ line:BoxLine)->[Film] {
         let multiple=line.episodes.count>1
+        let indexes = lines.map { route -> [String:BoxEpisode] in
+            var index = [String:BoxEpisode]()
+            var ambiguous = Set<String>()
+            for entry in route.episodes {
+                let key = Self.routeKey(entry.name)
+                if index.updateValue(entry,forKey:key) != nil { ambiguous.insert(key) }
+            }
+            for key in ambiguous { index[key] = nil }
+            return index
+        }
         return line.episodes.enumerated().map { i,ep in
+            let number = EpisodeNumber.parse(ep.name)
+            let routeKey = Self.routeKey(ep.name)
             var f=Film(title:multiple ? ep.name:title,group:site.name,address:ep.url.absoluteString,poster:poster,source:"box:"+site.id,summary:info)
             if multiple {
-                f.series=title;f.seriesID=key+"|"+String(line.id);f.season=1
-                f.episode=Int(ep.name.filter(\.isNumber)) ?? i+1
+                f.series=title;f.seriesID=key+"|"+String(line.id);f.season=number?.season ?? 1
+                f.episode=number?.episode ?? i+1
             }
             f.year=Int(year);f.action=ep.action
             var seen=Set<String>()
-            f.routes=lines.compactMap { l in
-                let match=l.id==line.id ? ep:l.episodes.first(where:{$0.name==ep.name}) ?? (l.episodes.count==1 && !multiple ? l.episodes.first:nil)
+            f.routes=lines.enumerated().compactMap { j,l in
+                let single = !multiple && l.episodes.count == 1 && number == nil && EpisodeNumber.parse(l.episodes[0].name) == nil
+                let match = l.id == line.id ? ep : (indexes[j][routeKey] ?? (single ? l.episodes.first : nil))
                 guard let m=match,seen.insert(m.id).inserted else {return nil}
                 return PlayLink(name:l.name,url:m.url,action:m.action)
             }
@@ -276,16 +408,29 @@ struct BoxHit:Identifiable {
 }
 
 final class BoxXML:NSObject,XMLParserDelegate {
+    var categories = [BoxSite.Category]()
+    private var categoryID: String?
+    private var inClass = false
     var rows=[[String:Any]](),fields=[String:Any](),labels=[String](),paths=[String](),buffer=""
     let mapping=["id":"vod_id","name":"vod_name","pic":"vod_pic","note":"vod_remarks","year":"vod_year","des":"vod_content"]
     func parser(_ parser:XMLParser,didStartElement name:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
         buffer=""
+        if name=="class" { inClass=true }
+        if inClass && name=="ty" { categoryID = attributes["id"] }
         if name=="video" {fields=[:];labels=[];paths=[]}
         if name=="dd" {labels.append(attributes["flag"] ?? "")}
     }
     func parser(_ parser:XMLParser,foundCharacters text:String){buffer+=text}
     func parser(_ parser:XMLParser,foundCDATA data:Data){buffer+=String(decoding:data,as:UTF8.self)}
     func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?) {
+        if name=="class" { inClass=false }
+        if name=="ty", let id = categoryID {
+            categoryID = nil
+            let title = BoxHit.str(buffer)
+            if categories.count < 100 && !id.isEmpty && !title.isEmpty && !categories.contains(where: { $0.id == id }) {
+                categories.append(BoxSite.Category(id:id,name:title))
+            }
+        }
         if let k=mapping[name] {fields[k]=buffer}
         if name=="dd" {paths.append(buffer.trimmingCharacters(in:.whitespacesAndNewlines))}
         if name=="video" {
