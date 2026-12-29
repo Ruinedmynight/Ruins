@@ -97,8 +97,10 @@ struct SingleStation:View {
     }
     var live:BoxSite? {box.active.first{$0.api==site.api && $0.plugin==site.plugin && $0.id==site.id}}
     var body:some View {
-        if let current = live, current.isPanel, CatDevice.authorized(current.api) {
-            SourcePanel(url: URL(string: "/website", relativeTo: current.api)!.absoluteURL)
+        if let current = live, current.isPanel, CatDevice.authorized(current.api),
+           let feed = box.feeds.first(where: { $0.sites.contains(where: { $0.id == current.id }) }),
+           let url = feed.managementURL {
+            SourcePanel(url: url, feedID: feed.id)
         } else {
         ScrollView {
             VStack(alignment:.leading,spacing:16){
@@ -476,7 +478,7 @@ struct SourcePanelLink: View {
     var body: some View {
         if let url = feed.managementURL {
             NavigationLink {
-                SourcePanel(url: url)
+                SourcePanel(url: url, feedID: feed.id)
             } label: {
                 Label {
                     VStack(alignment: .leading, spacing: 4) {
@@ -491,6 +493,7 @@ struct SourcePanelLink: View {
 
 private struct SourcePanel: View {
     let url: URL
+    let feedID: UUID
     @State private var request: URLRequest?
     @State private var error = ""
     @State private var attempt = 0
@@ -500,7 +503,7 @@ private struct SourcePanel: View {
             if !error.isEmpty {
                 VStack(spacing: 16) { Text(error); Button("重新连接") { attempt += 1 } }.padding()
             } else if let request {
-                PanelWeb(request: request, error: $error).id(attempt)
+                PanelWeb(request: request, feedID: feedID, error: $error).id(attempt)
             } else { ProgressView("正在打开源配置…") }
         }
         .navigationTitle("配置与网盘登录")
@@ -521,12 +524,17 @@ private struct SourcePanel: View {
     }
 }
 struct PanelWeb:UIViewRepresentable {
+    private static var stores = [UUID: WKWebsiteDataStore]()
+    static func forget(_ id: UUID) { stores[id] = nil }
     let request:URLRequest
+    let feedID: UUID
     @Binding var error:String
     func makeCoordinator()->Delegate {Delegate($error, origin: request.url)}
     func makeUIView(context:Context)->WKWebView {
         let config=WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        let store = Self.stores[feedID] ?? WKWebsiteDataStore.nonPersistent()
+        Self.stores[feedID] = store
+        config.websiteDataStore = store
         let web=WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate=context.coordinator
         web.allowsBackForwardNavigationGestures=true

@@ -14,7 +14,7 @@ struct BoxSettings:View {
     var body:some View {
         List {
             Section {
-                TextField("名称（可选）",text:$name)
+                TextField("源名称（建议区分不同账号）",text:$name)
                 TextField("https://…/config.json",text:$url).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
                 if let path = Catalog.web(url)?.path.lowercased(), path.hasSuffix(".js") || path.hasSuffix(".js.md5") {
                     Toggle("使用外部服务",isOn:$external)
@@ -37,6 +37,7 @@ struct BoxSettings:View {
                     } label:{
                         VStack(alignment:.leading,spacing:6){
                             Text(feed.name).font(.headline)
+                            Text((feed.url.host ?? "") + (feed.runsLocally ? " · 本机 " + String(feed.id.uuidString.prefix(4)) : "")).font(.caption).foregroundStyle(.secondary)
                             Text("已启用 \(feed.sites.filter(\.enabled).count) / \(feed.sites.count)   ·   跳过 \(feed.skipped)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -54,7 +55,7 @@ struct BoxSettings:View {
             Button("信任并启动") { activate(source) }
         } message: { source in Text("来源 \(source.url.host ?? "")。第三方 Node 代码可访问应用内文件和网络、向片源发送搜索词。仅在信任来源时启用。默认每日检查更新，HTTPS 清单中的新模块可在下次启动自动生效，HTTP 清单需要另行确认。")}
         .confirmationDialog("移除该订阅？保留已加入媒体库的内容。",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),titleVisibility:.visible,presenting:pending){ f in
-            Button("确认移除",role:.destructive){box.remove(f)}
+            Button("确认移除",role:.destructive){PanelWeb.forget(f.id); box.remove(f)}
         }
     }
     func sync(_ raw: String, _ title: String, updating feed: BoxFeed? = nil) {

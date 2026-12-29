@@ -208,7 +208,7 @@ struct SitePicker:View {
                         }
                         Button("停止此源并撤销授权", role: .destructive) { confirmingStop = true }
                             .confirmationDialog("仅停止当前源，保留其配置。", isPresented: $confirmingStop) {
-                                Button("确认停止", role: .destructive) { profile.revoke(); box.objectWillChange.send() }
+                                Button("确认停止", role: .destructive) { PanelWeb.forget(feed.id); profile.revoke(); box.objectWillChange.send() }
                             }
                     } else { Text("已停用。请在订阅列表点此源的更新按钮，重新授权。") }
                 }

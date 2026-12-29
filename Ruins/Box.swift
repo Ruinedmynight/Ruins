@@ -3,7 +3,7 @@ import Combine
 import CryptoKit
 
 struct BoxSite:Identifiable,Codable,Hashable {
-    let name:String
+    var name:String
     var api:URL
     let type:Int
     var ext:String?
@@ -282,14 +282,29 @@ final class BoxCatalog:ObservableObject {
     @Published var feeds: [BoxFeed] = BoxCatalog.loadSaved() {
         didSet {UserDefaults.standard.set(try? JSONEncoder().encode(feeds),forKey:"box.feeds")}
     }
-    var active:[BoxSite] {
-        var ids=Set<String>()
-        return feeds.filter { $0.profile?.allowed != false }.flatMap(\.sites).filter{$0.enabled && ids.insert($0.id).inserted}
+    private func catalog(activeOnly: Bool) -> [BoxSite] {
+        var names = [String: Int]()
+        var labels = [String: Int]()
+        for feed in feeds {
+            labels[feed.name, default: 0] += 1
+            for site in feed.sites { names[site.name, default: 0] += 1 }
+        }
+        var seen = Set<String>()
+        var entries = [BoxSite]()
+        for feed in feeds {
+            if activeOnly && feed.profile?.allowed == false { continue }
+            let label = labels[feed.name] == 1 ? feed.name : feed.name + " " + String(feed.id.uuidString.prefix(4))
+            for var site in feed.sites where (!activeOnly || site.enabled) && seen.insert(site.id).inserted {
+                if names[site.name, default: 0] > 1 {
+                    site.name = label + " · " + site.name
+                }
+                entries.append(site)
+            }
+        }
+        return entries
     }
-    var directory:[BoxSite] {
-        var seen=Set<String>()
-        return feeds.flatMap(\.sites).filter{seen.insert($0.id).inserted}
-    }
+    var active: [BoxSite] { catalog(activeOnly: true) }
+    var directory: [BoxSite] { catalog(activeOnly: false) }
     @MainActor func subscribe(_ raw:String,_ name:String, externalServer: String? = nil) async throws->String {
         guard let u=Catalog.web(raw) else {throw Issue("请输入 HTTPS 或局域网 HTTP 订阅地址。")}
         var rawData=try await BoxFeed.get(u)

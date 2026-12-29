@@ -273,6 +273,12 @@ secondProfile.prefs.set(false,forKey:"cat.auto")
 precondition(firstProfile.prefs.object(forKey:"cat.auto") == nil)
 let reloadedPair = try BoxCatalog.isolate(JSONDecoder().decode([BoxFeed].self, from: JSONEncoder().encode(pair)))
 precondition(reloadedPair[1].managementURL == pair[1].managementURL)
-secondProfile.revoke()
+let isolatedCatalog = BoxCatalog()
+isolatedCatalog.feeds = pair
+precondition(isolatedCatalog.directory.count == 2 * manualFeed.sites.count)
+precondition(isolatedCatalog.directory[0].name != isolatedCatalog.directory[manualFeed.sites.count].name)
+isolatedCatalog.remove(pair[1])
+precondition(isolatedCatalog.feeds.count == 1 && isolatedCatalog.feeds[0].id == pair[0].id)
+isolatedCatalog.feeds = []
 precondition(!secondProfile.allowed && firstProfile.allowed)
 print("PASS: legacy source split, isolated permissions, home routes, preferences and restart")
