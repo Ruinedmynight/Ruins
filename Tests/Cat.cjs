@@ -10,11 +10,14 @@ const server=http.createServer((req,res)=>{
 }).listen(55813,'127.0.0.1')
 fs.mkdirSync('/tmp/inbox')
 fs.writeFileSync('/tmp/inbox/55812.json',JSON.stringify({directory:dir,port,nonce}))
+fs.mkdirSync('/tmp/other')
+fs.copyFileSync('/fixture/module.bin','/tmp/other/service.cjs')
+fs.writeFileSync('/tmp/inbox/55814.json',JSON.stringify({directory:'/tmp/other',port:55814,nonce:'second'}))
 const child=cp.spawn(process.execPath,['--jitless','--no-experimental-fetch','/fixture/IslandNode.cjs','--profiles','/tmp/inbox'],{stdio:['ignore','ignore','pipe']})
 let errors=''
 child.stderr.on('data',b=>errors=(errors+b).slice(-2400))
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
-async function call(path,data,method){
+async function call(path,data,method,port=55812,nonce='isolated-test'){
   const r=await fetch('http://127.0.0.1:'+port+path,{method:method||(data?'POST':'GET'),headers:{'X-Ruins-Session':nonce,'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)})
   assert.equal(r.status,200,path+' status '+r.status)
   return r.json()
@@ -22,6 +25,9 @@ async function call(path,data,method){
 async function run(){
   for(let i=0;i<180&&child.exitCode===null&&!fs.existsSync(dir+'/state');i++)await pause(200)
   assert.equal(fs.readFileSync(dir+'/state','utf8'),nonce+' ready')
+  for(let i=0;i<180&&!fs.existsSync('/tmp/other/state');i++)await pause(200)
+  assert.equal(fs.readFileSync('/tmp/other/state','utf8'),'second ready')
+  const other=(path,data,method)=>call(path,data,method,55814,'second')
   const config=await call('/config')
   console.log('Provider lists baseset:',config.video.sites.some(s=>/\/baseset\//i.test(s.api)))
   const panel='http://127.0.0.1:'+port+'/website'
@@ -41,11 +47,18 @@ async function run(){
   const playlist='#EXTM3U\n#EXTINF:-1 group-title="Ruins",Island Demo\n'+src
   const saved=await call('/website/api/livetovod/url',{url:playlist},'PUT')
   assert.equal(saved.code,0)
+  assert.equal((await other('/website/api/livetovod/url',{url:playlist.replace('Island Demo','Island Second')},'PUT')).code,0)
+  assert.equal((await fetch('http://127.0.0.1:55814/website',{headers:{cookie}})).status,403)
+  await other(site.api+'/init',{})
+  const second=await other(site.api+'/search',{wd:'Island',key:'Island',page:1,pg:1})
+  assert.ok(second.list.some(x=>x.vod_name==='Island Second'))
+  assert.ok(!second.list.some(x=>x.vod_name==='Island Demo'))
   await call(site.api+'/init',{})
   const search=await call(site.api+'/search',{wd:'Island',key:'Island',page:1,pg:1})
   const hit=search.list.find(x=>x.vod_name==='Island Demo')
   assert.ok(hit,'No result: '+JSON.stringify(search).slice(0,200))
-  console.log('PASS: Cat search returned Island Demo')
+  assert.ok(!search.list.some(x=>x.vod_name==='Island Second'))
+  console.log('PASS: independent Cat workers, cookies, playlists and search results')
   const item=(await call(site.api+'/detail',{id:hit.vod_id,ids:[hit.vod_id]})).list[0]
   assert.ok(item.vod_play_url.endsWith('$'+src))
   console.log('PASS: Cat detail and episode URL')
