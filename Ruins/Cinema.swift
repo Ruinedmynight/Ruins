@@ -216,10 +216,11 @@ struct Screening: View {
     @State private var locked=false
     @State private var descending=false
     @State private var seasonFilter: Int?
+    @AppStorage("player.compactQueue") private var compactQueue = true
     @AppStorage("player.thinProgress") private var thinProgress = true
     private var seasons: [Int] { Set(items.compactMap(\.season)).sorted() }
     var playlist:[Film] {
-        let list = items.filter { (seasonFilter == nil || $0.season == seasonFilter) && (queueQuery.isEmpty || ($0.label+" "+$0.title).localizedCaseInsensitiveContains(queueQuery)) }
+        let list = items.filter { (seasonFilter == nil || $0.season == seasonFilter) && $0.matchesEpisode(queueQuery) }
         return descending ? Array(list.reversed()):list
     }
     @AppStorage("autoTracks") var autoTracks=true
@@ -456,38 +457,87 @@ struct Screening: View {
         }
     }
 
-    private var queueSheet: some View {
-        NavigationStack {
-            List {
-                if seasons.count > 1 {
-                    Picker("选季",selection:$seasonFilter) {
-                        Text("全部剧集").tag(nil as Int?)
-                        ForEach(seasons,id:\.self) { n in Text("第 \(n) 季").tag(Optional(n)) }
-                    }
-                }
-                if playlist.isEmpty { Text("没有匹配的剧集").foregroundStyle(.secondary) }
-                ForEach(playlist) { row in
-                Button { switchTo(row); queue = false } label: {
+    private func selectEpisode(_ row: Film) {
+        if row.id != film.id { switchTo(row) }
+        queue = false
+    }
+
+    private func episodeButton(_ row: Film, compact: Bool) -> some View {
+        let current = row.id == film.id
+        return Button { selectEpisode(row) } label: {
+            VStack(spacing: 6) {
+                if compact {
+                    Text(seasonFilter == nil && row.season != nil ? row.label : String(row.episode ?? 0))
+                        .font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                        .frame(maxWidth:.infinity,minHeight:34)
+                } else {
                     HStack {
-                        Cover(film: row).frame(width: 78, height: 48).cornerRadius(7)
-                        VStack(alignment: .leading) {
+                        Cover(film:row).frame(width:78,height:48).cornerRadius(7)
+                        VStack(alignment:.leading,spacing:4) {
+                            if row.episode != nil { Text(row.label).font(.caption.bold()).foregroundStyle(.secondary) }
                             Text(row.title).lineLimit(2)
-                            if row.duration > 0 { ProgressView(value: min(1, row.position / row.duration)) }
                         }
                         Spacer()
-                        if row.id == film.id { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.orange) }
+                        if current { Image(systemName:"speaker.wave.2.fill") }
                     }
                 }
+                if row.duration > 0 {
+                    ProgressView(value:min(1,max(0,row.position / row.duration))).tint(.orange)
+                } else if compact { Color.clear.frame(height:4) }
+            }
+            .padding(8)
+            .foregroundStyle(current ? Color.orange : Color.primary)
+            .background(current ? Color.orange.opacity(0.18) : Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:12))
+        }.buttonStyle(.plain).id(row.id)
+        .accessibilityLabel((current ? "正在播放 " : "") + row.label + " " + row.title)
+    }
+
+    private var queueSheet: some View {
+        let rows = playlist
+        let numbered = !items.isEmpty && items.allSatisfy { $0.episode != nil }
+        let compact = compactQueue && numbered
+        return NavigationStack {
+            ScrollViewReader { proxy in
+                VStack(spacing:12) {
+                    HStack {
+                        if seasons.count > 1 {
+                            Picker("选季",selection:$seasonFilter) {
+                                Text("全部剧集").tag(nil as Int?)
+                                ForEach(seasons,id:\.self) { n in Text("第 \(n) 季").tag(Optional(n)) }
+                            }
+                        }
+                        Spacer()
+                        if numbered {
+                            Button { compactQueue.toggle() } label: {
+                                Label("切换选集布局",systemImage:compact ? "list.bullet" : "square.grid.2x2")
+                            }.labelStyle(.iconOnly)
+                        }
+                        Button("定位当前") {
+                            seasonFilter = seasons.count > 1 ? film.season : nil
+                            queueQuery = ""
+                            Task { @MainActor in
+                                await Task.yield()
+                                withAnimation { proxy.scrollTo(film.id,anchor:.center) }
+                            }
+                        }
+                    }.padding(.horizontal)
+                    ScrollView {
+                        if rows.isEmpty { Text("没有匹配的剧集").foregroundStyle(.secondary).padding() }
+                        LazyVGrid(columns:[GridItem(compact ? .adaptive(minimum:66,maximum:120) : .flexible())],spacing:10) {
+                            ForEach(rows) { row in episodeButton(row,compact:compact) }
+                        }.padding(.horizontal)
+                    }
+                    .onAppear { proxy.scrollTo(film.id,anchor:.center) }
                 }
             }
-            .searchable(text: $queueQuery, prompt: "按标题或集数查找")
-            .navigationTitle("播放列表")
+            .searchable(text:$queueQuery,prompt:"输入集数或标题")
+            .navigationTitle("播放列表 · \(rows.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { Button(descending ? "倒序" : "正序") { descending.toggle() } }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { queue = false } }
+                ToolbarItem(placement:.navigationBarLeading) { Button(descending ? "倒序" : "正序") { descending.toggle() } }
+                ToolbarItem(placement:.confirmationAction) { Button("完成") { queue = false } }
             }
-        }.presentationDetents([.medium, .large]).onDisappear { queueQuery = "" }
+        }.presentationDetents([.medium,.large]).onDisappear { queueQuery = "" }
     }
 
     var body: some View {

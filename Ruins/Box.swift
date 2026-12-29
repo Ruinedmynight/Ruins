@@ -81,6 +81,24 @@ struct BoxFeed:Identifiable,Codable {
     var sites:[BoxSite]
     var skipped:Int
     var date=Date()
+    var inactive: Bool { profile?.allowed == false || !sites.contains(where: \.enabled) }
+
+    func mergingRefresh(_ incoming: BoxFeed) throws -> BoxFeed {
+        guard incoming.url == url, !incoming.sites.isEmpty,
+              incoming.profile?.port == profile?.port else {
+            throw Issue("订阅地址或运行方式已改变，请核对来源后重新添加。")
+        }
+        var result = incoming
+        result.id = id
+        let scoped = sites.first?.owner != nil
+        let switches = Dictionary(sites.map { ($0.endpointID, $0.enabled) }, uniquingKeysWith: { a,_ in a })
+        let enabled = sites.contains(where: \.enabled)
+        for i in result.sites.indices {
+            result.sites[i].owner = scoped ? id : nil
+            result.sites[i].enabled = switches[result.sites[i].endpointID] ?? enabled
+        }
+        return result
+    }
     static func get(_ url:URL) async throws->Data {
         var r=URLRequest(url:url,timeoutInterval:14)
         r.setValue("Ruins/1.2.0 (iOS)",forHTTPHeaderField:"User-Agent")
@@ -305,7 +323,33 @@ final class BoxCatalog:ObservableObject {
     }
     var active: [BoxSite] { catalog(activeOnly: true) }
     var directory: [BoxSite] { catalog(activeOnly: false) }
+    @Published private(set) var failures = [UUID:String]()
+    @Published private(set) var refreshing = Set<UUID>()
+
+    @MainActor func refresh(_ feed: BoxFeed) async {
+        guard feed.profile?.allowed != false, refreshing.insert(feed.id).inserted else { return }
+        defer { refreshing.remove(feed.id) }
+        do {
+            let value = try await loadSubscription(feed.url.absoluteString, feed.name)
+            try Task.checkCancellation()
+            guard let index = feeds.firstIndex(where: { $0.id == feed.id }),
+                  feeds[index].profile?.allowed != false else { return }
+            let merged = try feeds[index].mergingRefresh(value)
+            feeds[index] = merged
+            failures[feed.id] = nil
+        } catch {
+            guard !Task.isCancelled, feeds.contains(where: { $0.id == feed.id }) else { return }
+            failures[feed.id] = error is ManualSource ? "请单独添加并授权本机源。" : error.localizedDescription
+        }
+    }
+    func clearFailure(_ id: UUID) { failures[id] = nil }
+
     @MainActor func subscribe(_ raw:String,_ name:String, externalServer: String? = nil) async throws->String {
+        let feed = try await loadSubscription(raw, name, externalServer: externalServer)
+        try Task.checkCancellation()
+        return save(feed, checksum: Catalog.web(raw)?.pathExtension.lowercased() == "md5")
+    }
+    @MainActor private func loadSubscription(_ raw:String,_ name:String, externalServer: String? = nil) async throws -> BoxFeed {
         guard let u=Catalog.web(raw) else {throw Issue("请输入 HTTPS 或局域网 HTTP 订阅地址。")}
         var rawData=try await BoxFeed.get(u)
         let checksum=u.pathExtension.lowercased()=="md5"
@@ -352,7 +396,7 @@ final class BoxCatalog:ObservableObject {
             feed=BoxFeed(name:name.isEmpty ? (u.host ?? "多仓"):name,url:u,sites:Array(all.prefix(200)),skipped:skipped+max(0,all.count-200))
         } else {feed=try BoxFeed.parse(rawData,base:u,name:name)}
         try Task.checkCancellation()
-        return save(feed, checksum: checksum)
+        return feed
     }
     @MainActor func save(_ value: BoxFeed, checksum: Bool) -> String {
         var feed = value
@@ -365,6 +409,7 @@ final class BoxCatalog:ObservableObject {
             let states=Dictionary(uniqueKeysWithValues:feeds[i].sites.map{($0.id,$0.enabled)})
             for n in feed.sites.indices {if let value=states[feed.sites[n].id] {feed.sites[n].enabled=value}}
             if let old = feeds[i].profile, old.port != feed.profile?.port { old.revoke() }
+            failures[feed.id] = nil
             feeds[i]=feed
         } else {
             for n in feed.sites.indices { feed.sites[n].owner = feed.id }

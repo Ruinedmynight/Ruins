@@ -170,18 +170,17 @@ struct Preferences: View {
     }
 }
 
-extension BoxFeed {
-    var inactive: Bool { profile?.allowed == false || !sites.contains(where: \.enabled) }
-}
-
 private struct SubscriptionCard: View {
+    @EnvironmentObject private var box: BoxCatalog
     let feed: BoxFeed
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Image(systemName:feed.runsLocally ? "iphone" : "globe").font(.title3)
                 Spacer()
-                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                if box.refreshing.contains(feed.id) { ProgressView() }
+                else if box.failures[feed.id] != nil { Label("更新失败",systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+                else { Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary) }
             }
             Text(feed.name).font(.headline).lineLimit(1)
             Text(feed.profile?.allowed == false ? "已停止 · 等待授权" :

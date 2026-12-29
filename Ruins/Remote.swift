@@ -192,6 +192,12 @@ extension Film {
     static let formats=Set("mp4 mov mkv webm m4v avi ts wmv flv mpg mpeg m2ts ogv 3gp asf rmvb vob".split(separator:" ").map(String.init))
     var format:String { (ext ?? url?.pathExtension ?? "").lowercased() }
     var useMPV:Bool { Self.formats.contains(format) && !["mov","mp4","m4v"].contains(format) }
+    func matchesEpisode(_ raw: String) -> Bool {
+        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return true }
+        if let episode, let number = Int(query) { return episode == number }
+        return (label + " " + title).localizedCaseInsensitiveContains(query)
+    }
     var label:String {
         guard let episode else {return title}
         return String(format:"S%02d E%02d",season ?? 1,episode)

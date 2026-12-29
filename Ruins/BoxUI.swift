@@ -11,8 +11,41 @@ struct BoxSettings:View {
     @State private var busy=false
     @State private var pending:BoxFeed?
     @State private var work:Task<Void,Never>?
+    @State private var batch: Task<Void,Never>?
+    @State private var progress = ""
+    private var ready: [BoxFeed] { box.feeds.filter { !$0.inactive } }
+
+    @MainActor private func update(_ targets: [BoxFeed]) {
+        guard batch == nil else { return }
+        progress = "正在准备更新…"
+        batch = Task {
+            defer { batch = nil }
+            var failed = 0
+            for (i, feed) in targets.enumerated() {
+                progress = "正在更新 \(i+1)/\(targets.count) · \(feed.name)"
+                await box.refresh(feed)
+                if Task.isCancelled { progress = "已取消，已完成的更新保留。"; return }
+                if box.failures[feed.id] != nil { failed += 1 }
+            }
+            progress = "更新成功 \(targets.count - failed) 个，失败 \(failed) 个"
+        }
+    }
+
+    private var batchControls: some View {
+        Section {
+            if let batch {
+                HStack { ProgressView(); Text(progress); Spacer(); Button("取消") { batch.cancel() } }
+            } else {
+                Button("更新已开启的订阅（\(ready.count)）") { update(ready) }.disabled(ready.isEmpty)
+                let failed = ready.filter { box.failures[$0.id] != nil }
+                if !failed.isEmpty { Button("重试失败的订阅（\(failed.count)）") { update(failed) } }
+                if !progress.isEmpty { Text(progress).foregroundStyle(.secondary) }
+            }
+        } footer: { Text("跳过已关闭的订阅。更新失败时保留原有站点和开关。") }
+    }
     var body:some View {
         List {
+            if !box.feeds.isEmpty { batchControls }
             Section {
                 TextField("源名称（建议区分不同账号）",text:$name)
                 TextField("https://…/config.json",text:$url).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
@@ -21,7 +54,7 @@ struct BoxSettings:View {
                     if external {TextField("猫爪服务地址",text:$catServer).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()}
                 }
                 if busy {ProgressView("正在校验并连接片源…")}
-                else {Button("添加订阅"){sync(url,name)}.disabled(url.isEmpty)}
+                else {Button("添加订阅"){sync(url,name)}.disabled(url.isEmpty || batch != nil)}
             } header:{Text("TVBox 接口")} footer:{
                 Text("支持 TVBox、猫爪 /config、JS、JS.md5 和部分 drpy 规则。新增站点默认全部开启，搜索词会发给已启用的内容站。脚本可访问网络，请只添加可信订阅。")
             }
@@ -41,15 +74,19 @@ struct BoxSettings:View {
                             Text("已启用 \(feed.sites.filter(\.enabled).count) / \(feed.sites.count)   ·   跳过 \(feed.skipped)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    if let reason = box.failures[feed.id] {
+                        Text(reason).foregroundStyle(.orange).font(.footnote)
+                    }
                     HStack {
-                        Button("更新"){sync(feed.url.absoluteString,feed.name, updating: feed)}
+                        if feed.profile?.allowed == false { Text("点订阅名称重新授权").font(.caption) }
+                        else { Button(box.failures[feed.id] == nil ? "更新" : "重试") { update([feed]) } }
                         Spacer()
                         Button("取消订阅",role:.destructive){pending=feed}
                     }.buttonStyle(.borderless)
-                } footer:{Text("上次更新 \(feed.date.formatted(date:.abbreviated,time:.shortened))")}
+                 } footer:{Text("上次更新 \(feed.date.formatted(date:.abbreviated,time:.shortened))")}.disabled(batch != nil)
             }
         }.disabled(busy).navigationTitle("TVBox 订阅").navigationBarTitleDisplayMode(.inline)
-        .onDisappear{work?.cancel()}
+        .onDisappear{work?.cancel();batch?.cancel()}
         .alert("允许在本机运行猫爪模块？", isPresented: Binding(get: { authorization != nil }, set: { if !$0 { authorization = nil } }), presenting: authorization) { source in
             Button("取消",role:.cancel){}
             Button("信任并启动") { activate(source) }
@@ -58,10 +95,10 @@ struct BoxSettings:View {
             Button("确认移除",role:.destructive){PanelWeb.forget(f.id); box.remove(f)}
         }
     }
-    func sync(_ raw: String, _ title: String, updating feed: BoxFeed? = nil) {
+    func sync(_ raw: String, _ title: String) {
         let path = Catalog.web(raw)?.path.lowercased() ?? ""
         let script = path.hasSuffix(".js") || path.hasSuffix(".js.md5")
-        let useServer = feed.map { !$0.runsLocally && $0.sites.contains { $0.plugin == "cat" } } ?? external
+        let useServer = external
         let server = script && useServer ? catServer : nil
         busy = true
         message = ""
@@ -69,7 +106,7 @@ struct BoxSettings:View {
             defer { busy = false }
             do {
                 message = try await box.subscribe(raw, title, externalServer: server)
-                if feed == nil { name = ""; url = ""; external = false; catServer = "" }
+                name = ""; url = ""; external = false; catServer = ""
             } catch let source as ManualSource {
                 if !Task.isCancelled { authorization = source }
             } catch { message = error.localizedDescription }

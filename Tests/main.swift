@@ -16,6 +16,7 @@ for kind in [Provider.emby,.jelly] {
     let s=Server(name:"demo",kind:kind,base:base)
     let f=try s.film(page.Items[0])
     precondition(f.useMPV && f.duration==30 && f.label=="S02 E03")
+    precondition(f.matchesEpisode(" 03 ") && !f.matchesEpisode("2") && f.matchesEpisode("s02 e03"))
     precondition(f.url?.path=="/dav/Videos/test/stream" && f.poster?.path=="/dav/Items/abc/Images/Primary")
     let r=try s.request(f.url!,secret:"fixture")
     precondition(r.value(forHTTPHeaderField:"Authorization")?.contains("fixture")==true)
@@ -260,6 +261,21 @@ var duplicateProfile = manualFeed
 duplicateProfile.id = UUID()
 duplicateProfile.url = URL(string:"https://second.example.org/index.js")!
 let pair = try BoxCatalog.isolate([manualFeed, duplicateProfile])
+var pausedFeed = pair[0]
+pausedFeed.sites[0].enabled = false
+pausedFeed.sites[0].owner = pausedFeed.id
+var incomingFeed = pair[0]
+incomingFeed.id = UUID()
+incomingFeed.sites.append(BoxSite(name:"Extra", api:base, type:1))
+let refreshedFeed = try pausedFeed.mergingRefresh(incomingFeed)
+precondition(refreshedFeed.id == pausedFeed.id && refreshedFeed.sites.count == 2)
+precondition(refreshedFeed.sites.allSatisfy { !$0.enabled && $0.owner == pausedFeed.id })
+var wrongProfile = pair[1]
+wrongProfile.url = pausedFeed.url
+precondition((try? pausedFeed.mergingRefresh(wrongProfile)) == nil)
+incomingFeed.sites = []
+precondition((try? pausedFeed.mergingRefresh(incomingFeed)) == nil)
+print("PASS: subscription update identity, disabled sites, empty results and profile changes")
 let firstProfile = pair[0].profile!
 let secondProfile = pair[1].profile!
 precondition(firstProfile.port != secondProfile.port && firstProfile.token != secondProfile.token)

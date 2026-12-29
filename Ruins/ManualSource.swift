@@ -104,6 +104,7 @@ extension BoxCatalog {
            feed.sites.contains(where: { $0.id == selected }) {
             UserDefaults.standard.removeObject(forKey: "home.site")
         }
+        clearFailure(feed.id)
         feeds.removeAll { $0.id == feed.id }
         feed.profile?.revoke()
     }

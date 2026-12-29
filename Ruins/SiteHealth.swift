@@ -179,6 +179,23 @@ struct SitePicker:View {
     @EnvironmentObject var box: BoxCatalog
     @State private var confirmingStop = false, restart = false, starting = false
     @State private var startupError = ""
+    @State private var refreshTask: Task<Void,Never>?
+    private var refreshControls: some View {
+        Section {
+            if let reason = box.failures[feed.id] {
+                Label("更新失败，已保留原有站点",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                Text(reason).font(.footnote)
+            }
+            if box.refreshing.contains(feed.id) {
+                HStack { ProgressView("正在更新"); Spacer(); Button("取消") { refreshTask?.cancel() } }
+            } else {
+                Button(box.failures[feed.id] == nil ? "更新此订阅" : "重试更新") {
+                    refreshTask = Task { await box.refresh(feed) }
+                }
+            }
+        } footer: { Text("上次成功更新 " + feed.date.formatted(date:.abbreviated,time:.shortened)) }
+        .onDisappear { refreshTask?.cancel() }
+    }
     @AppStorage("sources.recent") private var recent = ""
     @EnvironmentObject private var navigation: Navigation
     @Binding var feed:BoxFeed
@@ -202,7 +219,7 @@ struct SitePicker:View {
     }
     var body:some View {
         List {
-            if feed.profile?.allowed != false && !starting { SourcePanelLink(feed: feed) }
+            if feed.profile?.allowed != false && !starting { SourcePanelLink(feed: feed); refreshControls }
             if let profile = feed.profile {
                 Section("本机运行") {
                     if profile.allowed && !starting {
