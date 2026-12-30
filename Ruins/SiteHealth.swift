@@ -177,7 +177,9 @@ struct NodeVitals:View {
 
 struct SitePicker:View {
     @EnvironmentObject var box: BoxCatalog
-    @State private var confirmingStop = false, restart = false, starting = false
+    @State private var confirmingStop = false
+    @State private var restart = false
+    @State private var starting = false
     @State private var startupError = ""
     @State private var refreshTask: Task<Void,Never>?
     private var refreshControls: some View {
